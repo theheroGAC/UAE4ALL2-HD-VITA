@@ -9,6 +9,7 @@
 #include <psp2/io/dirent.h>
 #include <psp2/io/stat.h>
 #include <psp2/io/fcntl.h>
+#include <psp2/kernel/processmgr.h>
 #include <archive.h>
 #include <archive_entry.h>
 
@@ -555,6 +556,7 @@ static int extract_native_lha(const char *archive_path, const char *destination_
         char sub[64];
         snprintf(sub, sizeof(sub), "Extracting %d / %d (%d%%)", file_count + 1, total_files, (int)(fraction * 100));
         vita_gui_draw_progress("Extracting WHDLoad Game...", sub, fraction, raw_path);
+        sceKernelPowerTick(SCE_KERNEL_POWER_TICK_DISABLE_AUTO_SUSPEND);
 
         SceOff data_start = sceIoLseek(in_fd, 0, SCE_SEEK_CUR);
         if (strcmp(h.method, "-lh0-") == 0) {
@@ -835,6 +837,7 @@ int vita_whdload_install_lha(const char *archive_path, char *installed_path, siz
     int extracted = 0;
     int r;
     while ((r = archive_read_next_header(input, &entry)) == ARCHIVE_OK || r == ARCHIVE_WARN) {
+        sceKernelPowerTick(SCE_KERNEL_POWER_TICK_DISABLE_AUTO_SUSPEND);
         const char *entry_name = archive_entry_pathname(entry);
         char relative[384];
         if (!make_safe_relative(entry_name, relative, sizeof(relative))) {

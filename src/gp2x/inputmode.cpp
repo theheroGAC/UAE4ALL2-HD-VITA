@@ -6,6 +6,9 @@
 #include "config.h"
 #include "gp2x.h"
 #include "inputmode.h"
+#ifdef __PSP2__
+#include "psp2/vita_filters.h"
+#endif
 
 #ifdef USE_SDL2
 #include "sdl2_to_sdl1.h"
@@ -62,9 +65,16 @@ void inputmode_redraw(void)
 {
 	SDL_Rect r;
 	SDL_Surface* surface;
+#ifdef __PSP2__
+	SDL_Surface* target = vita_filters_get_emu_surface();
+#else
+	SDL_Surface* target = prSDLScreen;
+#endif
+	if (!target)
+		return;
 
 	r.x=80;
-	r.y=prSDLScreen->h-200;
+	r.y=target->h-200;
 	r.w=160;
 	r.h=160;
 
@@ -83,6 +93,6 @@ void inputmode_redraw(void)
 			surface = inputMode[0];
 		}
 
-		SDL_BlitSurface(surface,NULL,prSDLScreen,&r);
+		SDL_BlitSurface(surface,NULL,target,&r);
 	}
 }

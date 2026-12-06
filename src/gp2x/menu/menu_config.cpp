@@ -170,6 +170,9 @@ int mainMenu_deadZone = 1000;
 int mainMenu_autoEjectFloppy = 1;
 int mainMenu_midiSynth = 0;
 int mainMenu_pinballMode = 0;
+int mainMenu_vitaCpuProfile = 0;
+int mainMenu_autoLoadRemap = 1;
+int mainMenu_rightStickAction = 0;
 char mainMenu_whdload_game[128] = "";
 char mainMenu_whdload_args[256] = "";
 int mainMenu_floppyWriteProtect[4] = { 0, 0, 0, 0 };
@@ -584,6 +587,9 @@ void SetDefaultMenuSettings(int general)
     mainMenu_autoEjectFloppy = 1;
     mainMenu_midiSynth = 0;
     mainMenu_pinballMode = 0;
+    mainMenu_vitaCpuProfile = 0;
+    mainMenu_autoLoadRemap = 1;
+    mainMenu_rightStickAction = 0;
     mainMenu_whdload_game[0] = '\0';
     mainMenu_cd32Remap = 0;
     mainMenu_cd32Map[0] = 1;
@@ -1731,6 +1737,12 @@ int saveconfig(int general)
     fputs(buffer,f);
     snprintf((char*)buffer, 255, "pinballMode=%d\n", mainMenu_pinballMode);
     fputs(buffer,f);
+    snprintf((char*)buffer, 255, "vitaCpuProfile=%d\n", mainMenu_vitaCpuProfile);
+    fputs(buffer,f);
+    snprintf((char*)buffer, 255, "autoLoadRemap=%d\n", mainMenu_autoLoadRemap);
+    fputs(buffer,f);
+    snprintf((char*)buffer, 255, "rightStickAction=%d\n", mainMenu_rightStickAction);
+    fputs(buffer,f);
 #endif
     fclose(f);
     return 1;
@@ -1822,7 +1834,7 @@ void loadconfig(int general)
 #if defined(__SWITCH__)
         if (mainMenu_shader > 3 || mainMenu_shader < 0) mainMenu_shader = 1;
 #elif defined(__PSP2__)
-        if (mainMenu_shader > 1 || mainMenu_shader < 0) mainMenu_shader = 1;
+        if (mainMenu_shader > 6 || mainMenu_shader < 0) mainMenu_shader = 1;
 #endif
         fscanf(f,"leftstickmouse=%d\n",&mainMenu_leftStickMouse);
         fscanf(f,"touchcontrols=%d\n",&mainMenu_touchControls);
@@ -2207,6 +2219,16 @@ void loadconfig(int general)
         midi_synth_set_enabled(mainMenu_midiSynth);
         if (fscanf(f,"pinballMode=%d\n", &mainMenu_pinballMode) != 1)
             mainMenu_pinballMode = 0;
+        if (fscanf(f,"vitaCpuProfile=%d\n", &mainMenu_vitaCpuProfile) != 1)
+            mainMenu_vitaCpuProfile = 0;
+        if (mainMenu_vitaCpuProfile < 0 || mainMenu_vitaCpuProfile > 1)
+            mainMenu_vitaCpuProfile = 0;
+        if (fscanf(f,"autoLoadRemap=%d\n", &mainMenu_autoLoadRemap) != 1)
+            mainMenu_autoLoadRemap = 1;
+        if (fscanf(f,"rightStickAction=%d\n", &mainMenu_rightStickAction) != 1)
+            mainMenu_rightStickAction = 0;
+        if (mainMenu_rightStickAction < 0 || mainMenu_rightStickAction > 2)
+            mainMenu_rightStickAction = 0;
 #endif
         fclose(f);
     }

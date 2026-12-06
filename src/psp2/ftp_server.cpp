@@ -11,6 +11,7 @@ extern "C" {
 }
 
 #include "ftp_server.h"
+#include "vita_updater.h"
 
 static int s_net_initialized = 0;
 static int s_ftp_active = 0;
@@ -27,26 +28,8 @@ static int ftp_network_init(void)
     if (s_net_initialized)
         return 1;
 
-    if (sceSysmoduleLoadModule(SCE_SYSMODULE_NET) < 0)
+    if (vita_net_ensure_init() < 0)
         return 0;
-
-    SceNetInitParam param;
-    memset(&param, 0, sizeof(param));
-    param.memory = malloc(128 * 1024);
-    param.size = 128 * 1024;
-    param.flags = 0;
-    if (!param.memory)
-        return 0;
-
-    if (sceNetInit(&param) < 0) {
-        free(param.memory);
-        return 0;
-    }
-    if (sceNetCtlInit() < 0) {
-        sceNetTerm();
-        free(param.memory);
-        return 0;
-    }
 
     s_net_initialized = 1;
     return 1;
@@ -54,11 +37,6 @@ static int ftp_network_init(void)
 
 static void ftp_network_term(void)
 {
-    if (!s_net_initialized)
-        return;
-    sceNetCtlTerm();
-    sceNetTerm();
-    s_net_initialized = 0;
 }
 
 int vita_ftp_start(void)

@@ -26,8 +26,13 @@
 
 #if defined(__PSP2__)
 #include "uae_gui_vita.h"
+#include "psp2/vita_filters.h"
 #include "vita2d_fbo/includes/vita2d.h"
 extern int mainMenu_shader;
+extern int mainMenu_displayHires;
+extern int presetModeId;
+extern int displayAutoMode;
+extern volatile int vita_screenshot_request;
 extern "C" int SDL_VITA_SetScreenTextureShader(int shader_id, int num_params, const float *params);
 #ifndef PRIVATE_HWDATA
 #define PRIVATE_HWDATA
@@ -204,8 +209,10 @@ void CreateScreenshot(int code) {
       w = VITA_SCREEN_W;
       h = VITA_SCREEN_H;
     } else {
-      w = prSDLScreen->w;
-      h = prSDLScreen->h;
+      int sx = 0, sy = 0, sw = 0, sh = 0;
+      vita_filters_get_source_crop(&sx, &sy, &sw, &sh);
+      w = sw;
+      h = sh;
     }
 #else
     w = prSDLScreen->w;
@@ -224,15 +231,58 @@ void CreateScreenshot(int code) {
   if (code == SCREENSHOT && vita_screenshot_request) {
     SDL_FillRect(current_screenshot, NULL,
                  SDL_MapRGB(current_screenshot->format, 0, 0, 0));
-    float scale_x = (float)VITA_SCREEN_W / (float)prSDLScreen->w;
-    float scale_y = (float)VITA_SCREEN_H / (float)prSDLScreen->h;
-    float scale = scale_x < scale_y ? scale_x : scale_y;
-    SDL_Rect dst;
-    dst.w = (Uint16)(prSDLScreen->w * scale + 0.5f);
-    dst.h = (Uint16)(prSDLScreen->h * scale + 0.5f);
-    dst.x = (Sint16)((VITA_SCREEN_W - dst.w) / 2);
-    dst.y = (Sint16)((VITA_SCREEN_H - dst.h) / 2);
-    SDL_SoftStretch(prSDLScreen, NULL, current_screenshot, &dst);
+    if (vita_filters_is_active()) {
+      int ow = 0, oh = 0;
+      vita_filters_get_output_size(&ow, &oh);
+      if (ow < 1) ow = prSDLScreen->w;
+      if (oh < 1) oh = prSDLScreen->h;
+      SDL_Rect src_r = { 0, 0, (Uint16)ow, (Uint16)oh };
+      int csx = 0, csy = 0, csw = 0, csh = 0;
+      vita_filters_get_source_crop(&csx, &csy, &csw, &csh);
+      float logical_w = (float)(displayAutoMode && mainMenu_displayHires ? (csw >> 1) : csw);
+      float logical_h = (float)csh;
+      if (!displayAutoMode) {
+        int pv = presetModeId % 10;
+        logical_w = (pv == 7) ? 960.0f : ((pv == 8) ? 680.0f : 725.0f);
+        logical_h = 544.0f;
+      }
+      if (logical_w < 1.0f) logical_w = 1.0f;
+      if (logical_h < 1.0f) logical_h = 1.0f;
+      float scale_x = (float)VITA_SCREEN_W / logical_w;
+      float scale_y = (float)VITA_SCREEN_H / logical_h;
+      float scale = scale_x < scale_y ? scale_x : scale_y;
+      SDL_Rect dst;
+      dst.w = (Uint16)(logical_w * scale + 0.5f);
+      dst.h = (Uint16)(logical_h * scale + 0.5f);
+      if (dst.w > VITA_SCREEN_W) dst.w = VITA_SCREEN_W;
+      if (dst.h > VITA_SCREEN_H) dst.h = VITA_SCREEN_H;
+      dst.x = (Sint16)((VITA_SCREEN_W - dst.w) / 2);
+      dst.y = (Sint16)((VITA_SCREEN_H - dst.h) / 2);
+      SDL_SoftStretch(prSDLScreen, &src_r, current_screenshot, &dst);
+    } else {
+      int sx = 0, sy = 0, sw = 0, sh = 0;
+      vita_filters_get_source_crop(&sx, &sy, &sw, &sh);
+      SDL_Rect src_r = { (Sint16)sx, (Sint16)sy, (Uint16)sw, (Uint16)sh };
+      float logical_w = (float)(displayAutoMode && mainMenu_displayHires ? (sw >> 1) : sw);
+      if (logical_w < 1.0f) logical_w = 1.0f;
+      float scale_x = (float)VITA_SCREEN_W / logical_w;
+      float scale_y = (float)VITA_SCREEN_H / (float)sh;
+      float scale = scale_x < scale_y ? scale_x : scale_y;
+      SDL_Rect dst;
+      dst.w = (Uint16)(logical_w * scale + 0.5f);
+      dst.h = (Uint16)((float)sh * scale + 0.5f);
+      if (dst.w > VITA_SCREEN_W) dst.w = VITA_SCREEN_W;
+      if (dst.h > VITA_SCREEN_H) dst.h = VITA_SCREEN_H;
+      dst.x = (Sint16)((VITA_SCREEN_W - dst.w) / 2);
+      dst.y = (Sint16)((VITA_SCREEN_H - dst.h) / 2);
+      SDL_SoftStretch(prSDLScreen, &src_r, current_screenshot, &dst);
+    }
+  } else if (code == SCREENSHOT) {
+    int sx = 0, sy = 0, sw = 0, sh = 0;
+    vita_filters_get_source_crop(&sx, &sy, &sw, &sh);
+    SDL_Rect src_r = { (Sint16)sx, (Sint16)sy, (Uint16)sw, (Uint16)sh };
+    SDL_Surface *src_surf = vita_filters_get_emu_surface();
+    SDL_BlitSurface(src_surf ? src_surf : prSDLScreen, &src_r, current_screenshot, NULL);
   } else {
     SDL_BlitSurface(prSDLScreen, NULL, current_screenshot, NULL);
   }
@@ -428,19 +478,23 @@ void init_kickstart() {
   }
 
   vita_gui_init();
-  vita_show_message_box(
-      "Kickstart Missing",
-      "Kickstart ROM not found!\n"
-      "Copy at least one ROM to ux0:/data/uae4all/kickstarts/\n\n"
-      "Supported ROMs:\n"
-      "A500/A2000: kick13.rom, kick34005.A500 (KS 1.3)\n"
-      "A500+: kick20.rom, kick37175.A500 (KS 2.04)\n"
-      "A600: kick37350.A600 (KS 2.05), kick40063.A600 (KS 3.1)\n"
-      "A1200: kick39106.A1200 (KS 3.0), kick40068.A1200 (KS 3.1)\n"
-      "A4000: kick39106.A4000 (KS 3.0), kick40068.A4000 (KS 3.1)\n"
-      "CD32: kick40060.CD32 + kick40060.CD32.ext\n"
-      "CDTV: kick13.rom + kick34005.CDTV",
-      "OK (X)");
+  int hl = 0;
+  if (kickstart == 6)
+    hl = 4;
+  else if (kickstart == 3 || (kickstart >= 12 && kickstart <= 16))
+    hl = 3;
+  else if (kickstart == 2)
+    hl = 1;
+  else if (kickstart == 11 || kickstart == 17)
+    hl = 2;
+  else if (kickstart == 4)
+    hl = 5;
+
+  if (vita_show_kickstart_missing_box("Copy a Kickstart ROM into ux0:/data/uae4all/kickstarts/ or browse to select one.", "ROM file missing", hl)) {
+    kickstart_warning = 0;
+    bReloadKickstart = 1;
+    return;
+  }
   kickstart_warning = 1;
 #else
   if (uae4all_init_rom(romfile)) {

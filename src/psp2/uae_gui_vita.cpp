@@ -28,6 +28,8 @@
 #include "cdrom.h"
 
 #include "uae_gui_vita.h"
+#include "vita_filters.h"
+#include "vita_updater.h"
 #include "ftp_server.h"
 #include "psp2_kbdvita.h"
 #include "library_manager.h"
@@ -57,6 +59,8 @@ extern char uae4all_hard_dir[256];
 extern void setCpuSpeed(void);
 extern int displaying_menu;
 extern int kickstart_warning;
+extern char romfile[256];
+extern int uae4all_init_rom(const char *romfile);
 extern "C" int SDL_VITA_SetScreenTextureShader(int shader_id, int num_params, const float *params);
 
 extern SDL_Surface *prSDLScreen;
@@ -238,6 +242,7 @@ int vita_gui_init(void)
     }
     SDL_SetVideoModeScaling(0, 0, VITA_SCREEN_W, VITA_SCREEN_H);
     SDL_SetVideoModeBilinear(1);
+    vita_reset_auto_display_scaling();
 
     sceTouchSetSamplingState(SCE_TOUCH_PORT_FRONT, SCE_TOUCH_SAMPLING_STATE_START);
     sceCtrlSetSamplingMode(SCE_CTRL_MODE_ANALOG);
@@ -256,9 +261,12 @@ void vita_gui_shutdown(void)
     s_gui_initialized = false;
 }
 
+static void vita_shutdown_glyph_cache(void);
+
 void vita_gui_shutdown_final(void)
 {
     vita_ftp_stop();
+    vita_shutdown_glyph_cache();
     ttf_shutdown_cleanup();
     s_gui_initialized = false;
     vita_gui_free_screen();
@@ -822,82 +830,243 @@ void vita_draw_text_wrapped(float x, float y, float max_w, unsigned int color, f
 }
 
 
+static SDL_Surface *s_glyph_cache[10] = { NULL };
+static SDL_Surface *s_rom_chip_surf = NULL;
+
+static void vita_shutdown_glyph_cache(void)
+{
+    for (int i = 0; i < 10; i++) {
+        if (s_glyph_cache[i]) {
+            SDL_FreeSurface(s_glyph_cache[i]);
+            s_glyph_cache[i] = NULL;
+        }
+    }
+    if (s_rom_chip_surf) {
+        SDL_FreeSurface(s_rom_chip_surf);
+        s_rom_chip_surf = NULL;
+    }
+}
+
+static float glyph_clamp01(float v)
+{
+    return v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v);
+}
+
+static float glyph_smoothstep(float e0, float e1, float x)
+{
+    float t = glyph_clamp01((x - e0) / (e1 - e0));
+    return t * t * (3.0f - 2.0f * t);
+}
+
+static float sd_segment(float px, float py, float ax, float ay, float bx, float by)
+{
+    float pax = px - ax, pay = py - ay;
+    float bax = bx - ax, bay = by - ay;
+    float denom = bax * bax + bay * bay;
+    float h = denom > 0.0001f ? glyph_clamp01((pax * bax + pay * bay) / denom) : 0.0f;
+    float dx = pax - bax * h;
+    float dy = pay - bay * h;
+    return sqrtf(dx * dx + dy * dy);
+}
+
+static float sd_round_box(float px, float py, float cx, float cy, float hx, float hy, float r)
+{
+    float dx = fabsf(px - cx) - (hx - r);
+    float dy = fabsf(py - cy) - (hy - r);
+    float mx = dx > 0.0f ? dx : 0.0f;
+    float my = dy > 0.0f ? dy : 0.0f;
+    float out_d = sqrtf(mx * mx + my * my);
+    float in_d = (dx > dy ? dx : dy);
+    if (in_d > 0.0f) in_d = 0.0f;
+    return out_d + in_d - r;
+}
+
+static void mix_rgba(float *dr, float *dg, float *db, float *da,
+                     float sr, float sg, float sb, float sa)
+{
+    if (sa <= 0.0f) return;
+    float inv = 1.0f - sa;
+    *dr = sr * sa + (*dr) * inv;
+    *dg = sg * sa + (*dg) * inv;
+    *db = sb * sa + (*db) * inv;
+    *da = sa + (*da) * inv;
+}
+
+static SDL_Surface *build_glyph_surface(VitaButtonGlyph glyph)
+{
+    int w = 22, h = 22;
+    if (glyph == VITA_BTN_L || glyph == VITA_BTN_R) w = 30;
+    else if (glyph == VITA_BTN_START) w = 64;
+    else if (glyph == VITA_BTN_SELECT) w = 70;
+
+    SDL_Surface *surf = SDL_CreateRGBSurface(SDL_SWSURFACE, w, h, 32,
+        0x000000FF, 0x0000FF00, 0x00FF0000, 0xFF000000);
+    if (!surf) return NULL;
+    SDL_SetAlpha(surf, SDL_SRCALPHA, 255);
+
+    Uint32 *pixels = (Uint32 *)surf->pixels;
+    int pitch_px = surf->pitch / 4;
+
+    for (int py = 0; py < h; py++) {
+        float y = (float)py + 0.5f;
+        for (int px = 0; px < w; px++) {
+            float x = (float)px + 0.5f;
+            float r = 0.0f, g = 0.0f, b = 0.0f, a = 0.0f;
+
+            if (glyph <= VITA_BTN_TRIANGLE || glyph == VITA_BTN_DPAD || glyph == VITA_BTN_ANALOG) {
+                float cx = 11.0f, cy = 11.0f;
+                float d_outer = sqrtf((x - cx) * (x - cx) + (y - cy) * (y - cy)) - 10.2f;
+                float bg_a = 1.0f - glyph_smoothstep(-0.7f, 0.7f, d_outer);
+                if (bg_a > 0.0f) {
+                    float t_grad = glyph_clamp01(y / (float)h);
+                    float br = 44.0f - 22.0f * t_grad;
+                    float bg = 56.0f - 28.0f * t_grad;
+                    float bb = 78.0f - 36.0f * t_grad;
+
+                    if (d_outer < -1.0f && d_outer > -4.0f && y < 10.0f) {
+                        float gleam = (1.0f - glyph_clamp01((y - 2.0f) / 7.5f)) * 0.25f;
+                        br += 160.0f * gleam;
+                        bg += 180.0f * gleam;
+                        bb += 210.0f * gleam;
+                    }
+                    mix_rgba(&r, &g, &b, &a, br, bg, bb, bg_a);
+
+                    float rr = 120.0f, rg = 140.0f, rb = 175.0f;
+                    if (glyph == VITA_BTN_CROSS) { rr = 75.0f; rg = 165.0f; rb = 255.0f; }
+                    else if (glyph == VITA_BTN_CIRCLE) { rr = 255.0f; rg = 92.0f; rb = 108.0f; }
+                    else if (glyph == VITA_BTN_SQUARE) { rr = 240.0f; rg = 115.0f; rb = 210.0f; }
+                    else if (glyph == VITA_BTN_TRIANGLE) { rr = 52.0f; rg = 224.0f; rb = 150.0f; }
+
+                    float d_rim = fabsf(d_outer + 0.65f);
+                    float rim_a = (1.0f - glyph_smoothstep(0.3f, 1.1f, d_rim)) * bg_a * 0.85f;
+                    mix_rgba(&r, &g, &b, &a, rr, rg, rb, rim_a);
+
+                    float d_sym = 99.0f;
+                    float sr = 240.0f, sg = 245.0f, sb = 255.0f;
+                    if (glyph == VITA_BTN_CROSS) {
+                        float d1 = sd_segment(x, y, 6.8f, 6.8f, 15.2f, 15.2f);
+                        float d2 = sd_segment(x, y, 15.2f, 6.8f, 6.8f, 15.2f);
+                        d_sym = (d1 < d2 ? d1 : d2) - 1.15f;
+                        sr = 105.0f; sg = 195.0f; sb = 255.0f;
+                    } else if (glyph == VITA_BTN_CIRCLE) {
+                        float dc = fabsf(sqrtf((x - cx) * (x - cx) + (y - cy) * (y - cy)) - 4.8f);
+                        d_sym = dc - 1.1f;
+                        sr = 255.0f; sg = 105.0f; sb = 118.0f;
+                    } else if (glyph == VITA_BTN_SQUARE) {
+                        float ds = fabsf(sd_round_box(x, y, cx, cy, 4.4f, 4.4f, 0.9f));
+                        d_sym = ds - 1.05f;
+                        sr = 246.0f; sg = 135.0f; sb = 220.0f;
+                    } else if (glyph == VITA_BTN_TRIANGLE) {
+                        float d1 = sd_segment(x, y, 11.0f, 5.7f, 6.0f, 14.7f);
+                        float d2 = sd_segment(x, y, 6.0f, 14.7f, 16.0f, 14.7f);
+                        float d3 = sd_segment(x, y, 16.0f, 14.7f, 11.0f, 5.7f);
+                        d_sym = d1 < d2 ? d1 : d2;
+                        if (d3 < d_sym) d_sym = d3;
+                        d_sym -= 1.0f;
+                        sr = 66.0f; sg = 236.0f; sb = 160.0f;
+                    } else if (glyph == VITA_BTN_DPAD) {
+                        float dh = sd_round_box(x, y, cx, cy, 5.8f, 1.9f, 0.7f);
+                        float dv = sd_round_box(x, y, cx, cy, 1.9f, 5.8f, 0.7f);
+                        d_sym = (dh < dv ? dh : dv);
+                        sr = 226.0f; sg = 235.0f; sb = 250.0f;
+                    } else {
+                        float da = sqrtf((x - cx) * (x - cx) + (y - cy) * (y - cy)) - 4.8f;
+                        d_sym = da;
+                        sr = 210.0f; sg = 222.0f; sb = 240.0f;
+                    }
+
+                    float sym_a = (1.0f - glyph_smoothstep(-0.6f, 0.6f, d_sym)) * bg_a;
+                    mix_rgba(&r, &g, &b, &a, sr, sg, sb, sym_a);
+                }
+            } else if (glyph == VITA_BTN_L || glyph == VITA_BTN_R) {
+                float shift_x = (glyph == VITA_BTN_L) ? 1.5f : -1.5f;
+                float d_box = sd_round_box(x + shift_x, y, (float)w * 0.5f + shift_x, 11.0f, (float)w * 0.5f - 1.2f, 9.2f, 5.5f);
+                float bg_a = 1.0f - glyph_smoothstep(-0.7f, 0.7f, d_box);
+                if (bg_a > 0.0f) {
+                    float t_grad = glyph_clamp01(y / (float)h);
+                    float br = 54.0f - 24.0f * t_grad;
+                    float bg = 68.0f - 30.0f * t_grad;
+                    float bb = 94.0f - 40.0f * t_grad;
+                    mix_rgba(&r, &g, &b, &a, br, bg, bb, bg_a);
+
+                    float d_rim = fabsf(d_box + 0.6f);
+                    float rim_a = (1.0f - glyph_smoothstep(0.2f, 1.0f, d_rim)) * bg_a * 0.9f;
+                    mix_rgba(&r, &g, &b, &a, 140.0f, 162.0f, 196.0f, rim_a);
+
+                    float d_txt = 99.0f;
+                    if (glyph == VITA_BTN_L) {
+                        float d1 = sd_segment(x, y, 12.2f, 6.2f, 12.2f, 15.8f);
+                        float d2 = sd_segment(x, y, 12.2f, 15.8f, 18.2f, 15.8f);
+                        d_txt = (d1 < d2 ? d1 : d2) - 1.05f;
+                    } else {
+                        float d1 = sd_segment(x, y, 11.8f, 6.2f, 11.8f, 15.8f);
+                        float d2 = sd_segment(x, y, 11.8f, 6.2f, 16.5f, 6.2f);
+                        float d3 = sd_segment(x, y, 16.5f, 6.2f, 17.5f, 8.6f);
+                        float d4 = sd_segment(x, y, 17.5f, 8.6f, 16.5f, 11.0f);
+                        float d5 = sd_segment(x, y, 16.5f, 11.0f, 11.8f, 11.0f);
+                        float d6 = sd_segment(x, y, 14.4f, 11.0f, 17.8f, 15.8f);
+                        d_txt = d1;
+                        if (d2 < d_txt) d_txt = d2;
+                        if (d3 < d_txt) d_txt = d3;
+                        if (d4 < d_txt) d_txt = d4;
+                        if (d5 < d_txt) d_txt = d5;
+                        if (d6 < d_txt) d_txt = d6;
+                        d_txt -= 1.0f;
+                    }
+                    float txt_a = (1.0f - glyph_smoothstep(-0.55f, 0.55f, d_txt)) * bg_a;
+                    mix_rgba(&r, &g, &b, &a, 245.0f, 248.0f, 255.0f, txt_a);
+                }
+            } else {
+                float d_pill = sd_round_box(x, y, (float)w * 0.5f, 11.0f, (float)w * 0.5f - 1.0f, 9.2f, 6.5f);
+                float bg_a = 1.0f - glyph_smoothstep(-0.7f, 0.7f, d_pill);
+                if (bg_a > 0.0f) {
+                    float t_grad = glyph_clamp01(y / (float)h);
+                    float br = 44.0f - 18.0f * t_grad;
+                    float bg = 56.0f - 24.0f * t_grad;
+                    float bb = 78.0f - 32.0f * t_grad;
+                    mix_rgba(&r, &g, &b, &a, br, bg, bb, bg_a);
+
+                    float d_rim = fabsf(d_pill + 0.6f);
+                    float rim_a = (1.0f - glyph_smoothstep(0.2f, 1.0f, d_rim)) * bg_a * 0.9f;
+                    mix_rgba(&r, &g, &b, &a, 115.0f, 136.0f, 168.0f, rim_a);
+                }
+            }
+
+            Uint8 ir = (Uint8)(r < 0.0f ? 0 : (r > 255.0f ? 255 : r + 0.5f));
+            Uint8 ig = (Uint8)(g < 0.0f ? 0 : (g > 255.0f ? 255 : g + 0.5f));
+            Uint8 ib = (Uint8)(b < 0.0f ? 0 : (b > 255.0f ? 255 : b + 0.5f));
+            Uint8 ia = (Uint8)(a <= 0.0f ? 0 : (a >= 1.0f ? 255 : a * 255.0f + 0.5f));
+            pixels[py * pitch_px + px] = SDL_MapRGBA(surf->format, ir, ig, ib, ia);
+        }
+    }
+
+    return surf;
+}
+
 void vita_draw_button_glyph(float x, float y, VitaButtonGlyph glyph)
 {
-    if (!prSDLScreen) return;
-    Uint32 white_col = to_sdl_color(VITA_COLOR_TEXT_WHITE);
+    if (!prSDLScreen || glyph < 0 || glyph >= 10) return;
 
-    switch (glyph) {
-        case VITA_BTN_CROSS: {
-            vita_draw_rounded_rect(x, y, 22.0f, 22.0f, 11.0f, RGBA8(0, 88, 216, 255));
-            for (int i = 0; i < 8; i++) {
-                SDL_Rect p1 = { (Sint16)(x + 7 + i), (Sint16)(y + 7 + i), 2, 2 };
-                SDL_Rect p2 = { (Sint16)(x + 14 - i), (Sint16)(y + 7 + i), 2, 2 };
-                SDL_FillRect(prSDLScreen, &p1, white_col);
-                SDL_FillRect(prSDLScreen, &p2, white_col);
-            }
-            break;
-        }
-        case VITA_BTN_CIRCLE: {
-            vita_draw_rounded_rect(x, y, 22.0f, 22.0f, 11.0f, RGBA8(229, 37, 33, 255));
-            SDL_Rect r_in = { (Sint16)(x + 5), (Sint16)(y + 5), 12, 12 };
-            SDL_Rect r_hole = { (Sint16)(x + 8), (Sint16)(y + 8), 6, 6 };
-            SDL_FillRect(prSDLScreen, &r_in, white_col);
-            SDL_FillRect(prSDLScreen, &r_hole, to_sdl_color(RGBA8(229, 37, 33, 255)));
-            break;
-        }
-        case VITA_BTN_SQUARE: {
-            vita_draw_rounded_rect(x, y, 22.0f, 22.0f, 11.0f, RGBA8(207, 40, 122, 255));
-            SDL_Rect r_sq = { (Sint16)(x + 5), (Sint16)(y + 5), 12, 12 };
-            SDL_Rect r_hole = { (Sint16)(x + 8), (Sint16)(y + 8), 6, 6 };
-            SDL_FillRect(prSDLScreen, &r_sq, white_col);
-            SDL_FillRect(prSDLScreen, &r_hole, to_sdl_color(RGBA8(207, 40, 122, 255)));
-            break;
-        }
-        case VITA_BTN_TRIANGLE: {
-            vita_draw_rounded_rect(x, y, 22.0f, 22.0f, 11.0f, RGBA8(0, 168, 80, 255));
-            for (int r = 0; r < 10; r++) {
-                int half = r / 2;
-                SDL_Rect p = { (Sint16)(x + 11 - half), (Sint16)(y + 5 + r), (Uint16)(half * 2 + 1), 1 };
-                SDL_FillRect(prSDLScreen, &p, white_col);
-            }
-            break;
-        }
-        case VITA_BTN_L: {
-            vita_draw_rounded_rect(x, y, 28.0f, 22.0f, 5.0f, RGBA8(38, 48, 68, 255));
-            vita_draw_rounded_rect_outline(x, y, 28.0f, 22.0f, 5.0f, 1.0f, RGBA8(75, 90, 120, 255));
-            vita_draw_text(x + 9.0f, y + 4.0f, VITA_COLOR_TEXT_WHITE, 0.90f, "L");
-            break;
-        }
-        case VITA_BTN_R: {
-            vita_draw_rounded_rect(x, y, 28.0f, 22.0f, 5.0f, RGBA8(38, 48, 68, 255));
-            vita_draw_rounded_rect_outline(x, y, 28.0f, 22.0f, 5.0f, 1.0f, RGBA8(75, 90, 120, 255));
-            vita_draw_text(x + 9.0f, y + 4.0f, VITA_COLOR_TEXT_WHITE, 0.90f, "R");
-            break;
-        }
-        case VITA_BTN_START: {
-            vita_draw_rounded_rect(x, y, 58.0f, 22.0f, 5.0f, RGBA8(30, 40, 58, 255));
-            vita_draw_rounded_rect_outline(x, y, 58.0f, 22.0f, 5.0f, 1.0f, RGBA8(60, 75, 100, 255));
-            vita_draw_text(x + 7.0f, y + 4.0f, VITA_COLOR_TEXT_WHITE, 0.85f, "START");
-            break;
-        }
-        case VITA_BTN_SELECT: {
-            vita_draw_rounded_rect(x, y, 66.0f, 22.0f, 5.0f, RGBA8(30, 40, 58, 255));
-            vita_draw_rounded_rect_outline(x, y, 66.0f, 22.0f, 5.0f, 1.0f, RGBA8(60, 75, 100, 255));
-            vita_draw_text(x + 7.0f, y + 4.0f, VITA_COLOR_TEXT_WHITE, 0.85f, "SELECT");
-            break;
-        }
-        default:
-            break;
+    if (!s_glyph_cache[glyph])
+        s_glyph_cache[glyph] = build_glyph_surface(glyph);
+
+    if (s_glyph_cache[glyph]) {
+        SDL_Rect dst = { (Sint16)(x + 0.5f), (Sint16)(y + 0.5f),
+                         (Uint16)s_glyph_cache[glyph]->w, (Uint16)s_glyph_cache[glyph]->h };
+        SDL_BlitSurface(s_glyph_cache[glyph], NULL, prSDLScreen, &dst);
+        if (glyph == VITA_BTN_START)
+            vita_draw_text_centered(x + 32.0f, y + 3.0f, VITA_COLOR_TEXT_WHITE, 0.80f, "START");
+        else if (glyph == VITA_BTN_SELECT)
+            vita_draw_text_centered(x + 35.0f, y + 3.0f, VITA_COLOR_TEXT_WHITE, 0.80f, "SELECT");
     }
 }
 
 static float vita_hint_offset_x(VitaButtonGlyph glyph)
 {
-    if (glyph == VITA_BTN_START) return 84.0f;
-    if (glyph == VITA_BTN_SELECT) return 90.0f;
+    if (glyph == VITA_BTN_START) return 72.0f;
+    if (glyph == VITA_BTN_SELECT) return 78.0f;
     if (glyph == VITA_BTN_L || glyph == VITA_BTN_R) return 38.0f;
-    return 34.0f;
+    return 30.0f;
 }
 
 static float vita_hint_label_scale(const char *label)
@@ -971,6 +1140,14 @@ void vita_draw_header(const char *title, VitaGuiTab current_tab, const VitaSyste
     float model_x = hd_x + (float)hd_width + 14.0f;
     vita_draw_badge(model_x, 13.0f, model_str, RGBA8(30, 41, 59, 255), VITA_COLOR_TEXT_MUTED);
 
+    if (vita_updater_has_update()) {
+        int m_width = vita_get_text_width(0.80f, model_str) + 14;
+        float upd_x = model_x + (float)m_width + 10.0f;
+        char upd_lbl[32];
+        snprintf(upd_lbl, sizeof(upd_lbl), "NEW v%s", vita_updater_latest_version());
+        vita_draw_badge(upd_x, 13.0f, upd_lbl, VITA_COLOR_SUCCESS, VITA_COLOR_BG);
+    }
+
     if (sysinfo) {
         char bat_str[32];
         snprintf(bat_str, sizeof(bat_str), "%d%%", sysinfo->battery_percent);
@@ -1032,12 +1209,14 @@ void vita_draw_footer(const char *left_hint, const char *right_hint)
         } else if (s_active_tab == VITA_TAB_SAVESTATES) {
             vita_draw_hint_item(145.0f, btn_y, VITA_BTN_SQUARE, "LOAD");
         } else if (s_active_tab == VITA_TAB_LIBRARY) {
-            float lib_hint_x = 150.0f;
+            float lib_hint_x = 135.0f;
 
+            vita_draw_hint_item(lib_hint_x, btn_y, VITA_BTN_CIRCLE, "SEARCH");
+            lib_hint_x = vita_hint_item_end_x(lib_hint_x, VITA_BTN_CIRCLE, "SEARCH") + 16.0f;
             vita_draw_hint_item(lib_hint_x, btn_y, VITA_BTN_SQUARE, "RESCAN");
-            lib_hint_x = vita_hint_item_end_x(lib_hint_x, VITA_BTN_SQUARE, "RESCAN") + 20.0f;
+            lib_hint_x = vita_hint_item_end_x(lib_hint_x, VITA_BTN_SQUARE, "RESCAN") + 16.0f;
             vita_draw_hint_item(lib_hint_x, btn_y, VITA_BTN_SELECT, "FILTER");
-            lib_hint_x = vita_hint_item_end_x(lib_hint_x, VITA_BTN_SELECT, "FILTER") + 20.0f;
+            lib_hint_x = vita_hint_item_end_x(lib_hint_x, VITA_BTN_SELECT, "FILTER") + 16.0f;
             vita_draw_hint_item(lib_hint_x, btn_y, VITA_BTN_TRIANGLE, "FAV");
         }
     }
@@ -1325,7 +1504,7 @@ void vita_show_about_box(void)
 {
     static const CreditLine credits[] = {
         { "UAE4ALL2 HD Vita", CR_TITLE },
-        { "Version 1.14 - Amiga Emulator for PS Vita", CR_SUBTITLE },
+        { "Version 1.15 - Amiga Emulator for PS Vita", CR_SUBTITLE },
         { "", CR_EMPTY },
         { "A high-definition port of the classic UAE4ALL Amiga emulator,", CR_TEXT },
         { "now with WHDLoad, HDF, IPF and CD32 support on the Vita.", CR_TEXT },
@@ -1425,7 +1604,7 @@ void vita_show_about_box(void)
         rot_x += 0.045f;
         rot_y += 0.065f;
         vita_draw_boing_ball_3d(dx + 46.0f, dy + 40.0f, 24.0f, rot_x, rot_y);
-        vita_draw_text(dx + 92.0f, dy + 20.0f, VITA_COLOR_AMIGA_RED, 1.15f, "UAE4ALL2 HD Vita v1.14");
+        vita_draw_text(dx + 92.0f, dy + 20.0f, VITA_COLOR_AMIGA_RED, 1.15f, "UAE4ALL2 HD Vita v1.15");
         vita_draw_text(dx + 92.0f, dy + 44.0f, VITA_COLOR_AMIGA_ORANGE, 0.85f, "About & Credits - WHDLoad Edition");
 
         vita_draw_rounded_rect_outline(dx + 16.0f, dy + 76.0f, dw - 32.0f, 1.0f, 0.0f, 1.0f, VITA_COLOR_CARD_BORDER);
@@ -1518,6 +1697,524 @@ void vita_show_message_box(const char *title, const char *message, const char *b
     }
 }
 
+static SDL_Surface *build_rom_chip_surface(void)
+{
+    if (s_rom_chip_surf)
+        return s_rom_chip_surf;
+
+    const int w = 68;
+    const int h = 68;
+    SDL_Surface *surf = SDL_CreateRGBSurface(SDL_SWSURFACE, w, h, 32,
+        0x000000FF, 0x0000FF00, 0x00FF0000, 0xFF000000);
+    if (!surf)
+        return NULL;
+    SDL_SetAlpha(surf, SDL_SRCALPHA, 255);
+
+    Uint32 *pixels = (Uint32 *)surf->pixels;
+    int pitch_px = surf->pitch / 4;
+
+    for (int py = 0; py < h; py++) {
+        for (int px = 0; px < w; px++) {
+            float x = (float)px + 0.5f;
+            float y = (float)py + 0.5f;
+            float r = 0.0f, g = 0.0f, b = 0.0f, a = 0.0f;
+
+            float d_shadow = sd_round_box(x - 1.5f, y - 2.5f, 32.0f, 34.0f, 17.0f, 24.0f, 4.0f);
+            float sh_a = (1.0f - glyph_smoothstep(-2.0f, 5.0f, d_shadow)) * 0.55f;
+            mix_rgba(&r, &g, &b, &a, 4.0f, 6.0f, 14.0f, sh_a);
+
+            for (int p = 0; p < 7; p++) {
+                float py_pin = 15.0f + (float)p * 6.3f;
+                float d_lpin = sd_round_box(x, y, 10.0f, py_pin, 4.2f, 1.5f, 0.7f);
+                float d_rpin = sd_round_box(x, y, 54.0f, py_pin, 4.2f, 1.5f, 0.7f);
+                float d_pin = d_lpin < d_rpin ? d_lpin : d_rpin;
+                float pin_a = 1.0f - glyph_smoothstep(-0.6f, 0.6f, d_pin);
+                if (pin_a > 0.0f) {
+                    float sheen = 1.0f - glyph_clamp01(fabsf(y - py_pin + 0.4f) / 1.5f);
+                    float pr = 145.0f + 85.0f * sheen;
+                    float pg = 158.0f + 82.0f * sheen;
+                    float pb = 182.0f + 70.0f * sheen;
+                    mix_rgba(&r, &g, &b, &a, pr, pg, pb, pin_a);
+                }
+            }
+
+            float d_body = sd_round_box(x, y, 32.0f, 34.0f, 16.5f, 23.5f, 3.5f);
+            float body_a = 1.0f - glyph_smoothstep(-0.7f, 0.7f, d_body);
+            if (body_a > 0.0f) {
+                float grad = glyph_clamp01((y - 10.0f) / 48.0f);
+                float cr = 46.0f - 22.0f * grad;
+                float cg = 54.0f - 24.0f * grad;
+                float cb = 74.0f - 30.0f * grad;
+                mix_rgba(&r, &g, &b, &a, cr, cg, cb, body_a);
+
+                float d_inner = sd_round_box(x, y, 32.0f, 34.0f, 13.5f, 20.0f, 2.2f);
+                float inner_a = (1.0f - glyph_smoothstep(-0.6f, 0.6f, d_inner)) * body_a;
+                mix_rgba(&r, &g, &b, &a, 24.0f, 29.0f, 42.0f, inner_a * 0.75f);
+
+                float d_stripe = sd_round_box(x, y, 32.0f, 22.5f, 11.5f, 2.3f, 1.0f);
+                float stripe_a = (1.0f - glyph_smoothstep(-0.5f, 0.5f, d_stripe)) * body_a;
+                mix_rgba(&r, &g, &b, &a, 230.0f, 58.0f, 70.0f, stripe_a);
+
+                float d_bar2 = sd_round_box(x, y, 32.0f, 29.0f, 9.5f, 1.1f, 0.5f);
+                float d_bar3 = sd_round_box(x, y, 29.5f, 34.0f, 7.0f, 1.1f, 0.5f);
+                float d_bars = d_bar2 < d_bar3 ? d_bar2 : d_bar3;
+                float bars_a = (1.0f - glyph_smoothstep(-0.5f, 0.5f, d_bars)) * body_a * 0.85f;
+                mix_rgba(&r, &g, &b, &a, 195.0f, 212.0f, 236.0f, bars_a);
+
+                float d_notch = sqrtf((x - 32.0f) * (x - 32.0f) + (y - 10.5f) * (y - 10.5f)) - 4.0f;
+                float notch_a = (1.0f - glyph_smoothstep(-0.6f, 0.6f, d_notch)) * body_a;
+                mix_rgba(&r, &g, &b, &a, 14.0f, 17.0f, 26.0f, notch_a);
+
+                float d_dot = sqrtf((x - 21.0f) * (x - 21.0f) + (y - 51.0f) * (y - 51.0f)) - 1.8f;
+                float dot_a = (1.0f - glyph_smoothstep(-0.5f, 0.5f, d_dot)) * body_a;
+                mix_rgba(&r, &g, &b, &a, 245.0f, 178.0f, 52.0f, dot_a);
+
+                float d_rim = fabsf(d_body + 0.6f);
+                float rim_a = (1.0f - glyph_smoothstep(0.15f, 0.95f, d_rim)) * body_a * 0.85f;
+                mix_rgba(&r, &g, &b, &a, 118.0f, 142.0f, 182.0f, rim_a);
+            }
+
+            float bx = 52.5f, by = 52.5f;
+            float d_bshad = sqrtf((x - bx) * (x - bx) + (y - by - 1.2f) * (y - by - 1.2f)) - 12.2f;
+            mix_rgba(&r, &g, &b, &a, 0.0f, 0.0f, 0.0f, (1.0f - glyph_smoothstep(-1.5f, 2.0f, d_bshad)) * 0.5f);
+
+            float d_badge = sqrtf((x - bx) * (x - bx) + (y - by) * (y - by)) - 11.2f;
+            float b_a = 1.0f - glyph_smoothstep(-0.7f, 0.7f, d_badge);
+            if (b_a > 0.0f) {
+                float bg_grad = glyph_clamp01((y - (by - 11.0f)) / 22.0f);
+                mix_rgba(&r, &g, &b, &a, 238.0f - 45.0f * bg_grad, 58.0f - 18.0f * bg_grad, 68.0f - 18.0f * bg_grad, b_a);
+
+                float d_bring = fabsf(d_badge + 0.8f);
+                mix_rgba(&r, &g, &b, &a, 255.0f, 210.0f, 214.0f, (1.0f - glyph_smoothstep(0.2f, 0.9f, d_bring)) * b_a * 0.9f);
+
+                float d_excl1 = sd_segment(x, y, bx, by - 5.4f, bx, by + 1.0f) - 1.45f;
+                float d_excl2 = sqrtf((x - bx) * (x - bx) + (y - (by + 4.8f)) * (y - (by + 4.8f))) - 1.65f;
+                float d_excl = d_excl1 < d_excl2 ? d_excl1 : d_excl2;
+                mix_rgba(&r, &g, &b, &a, 255.0f, 255.0f, 255.0f, (1.0f - glyph_smoothstep(-0.55f, 0.55f, d_excl)) * b_a);
+            }
+
+            Uint8 ir = (Uint8)(r < 0.0f ? 0 : (r > 255.0f ? 255 : r + 0.5f));
+            Uint8 ig = (Uint8)(g < 0.0f ? 0 : (g > 255.0f ? 255 : g + 0.5f));
+            Uint8 ib = (Uint8)(b < 0.0f ? 0 : (b > 255.0f ? 255 : b + 0.5f));
+            Uint8 ia = (Uint8)(a <= 0.0f ? 0 : (a >= 1.0f ? 255 : a * 255.0f + 0.5f));
+            pixels[py * pitch_px + px] = SDL_MapRGBA(surf->format, ir, ig, ib, ia);
+        }
+    }
+
+    s_rom_chip_surf = surf;
+    return s_rom_chip_surf;
+}
+
+int vita_show_kickstart_missing_box(const char *subtitle, const char *required_hint, int highlight_model)
+{
+    vita_gui_init();
+    VitaInputState input;
+    memset(&input, 0, sizeof(input));
+    sceCtrlPeekBufferPositive(0, &input.pad, 1);
+    input.prev_pad = input.pad;
+
+    int choice = 1;
+    int frame_count = 0;
+
+    typedef struct {
+        const char *tag;
+        const char *model;
+        const char *roms;
+        unsigned int accent;
+    } KickstartRef;
+
+    static const KickstartRef refs[6] = {
+        { "A500", "Amiga 500 / 2000 (KS 1.3)", "kick13.rom  /  kick34005.A500", (unsigned int)RGBA8(245, 158, 11, 255) },
+        { "A500+", "Amiga 500+ (KS 2.04)", "kick20.rom  /  kick37175.A500", (unsigned int)RGBA8(56, 189, 248, 255) },
+        { "A600", "Amiga 600 (KS 2.05 / 3.1)", "kick37350.A600  /  kick40063.A600", (unsigned int)RGBA8(168, 85, 247, 255) },
+        { "A1200", "Amiga 1200 AGA (KS 3.1)", "kick31.rom  /  kick40068.A1200", (unsigned int)RGBA8(34, 197, 94, 255) },
+        { "CD32", "Amiga CD32 (BIOS + Ext)", "kick40060.CD32  +  .ext", (unsigned int)RGBA8(239, 68, 68, 255) },
+        { "CUSTOM", "CDTV / Custom Kickstart", "kick34005.CDTV  /  kickcustom.rom", (unsigned int)RGBA8(99, 102, 241, 255) }
+    };
+
+    const char *sub_line = (subtitle && subtitle[0]) ? subtitle : "Compatible Amiga Kickstart BIOS file was not found.";
+    const char *req_line = (required_hint && required_hint[0]) ? required_hint : "Any supported Kickstart ROM";
+    SDL_Surface *chip = build_rom_chip_surface();
+
+    float dw = 840.0f, dh = 468.0f;
+    float dx = (VITA_SCREEN_W - dw) * 0.5f;
+    float dy = (VITA_SCREEN_H - dh) * 0.5f;
+    float by = dy + dh - 56.0f;
+    float bh = 40.0f;
+    float close_w = 196.0f;
+    float browse_w = 256.0f;
+    float gap_b = 24.0f;
+    float start_bx = dx + (dw - (close_w + browse_w + gap_b)) * 0.5f;
+    float br_x = start_bx + close_w + gap_b;
+
+    while (1) {
+        vita_gui_update_input(&input);
+        frame_count++;
+
+        if (frame_count > 6) {
+            if (input.pressed & (SCE_CTRL_LEFT | SCE_CTRL_RIGHT))
+                choice = 1 - choice;
+            if (input.pressed & SCE_CTRL_CIRCLE)
+                return 0;
+
+            bool tap_close = input.touch_tap &&
+                input.touch_x >= start_bx && input.touch_x <= start_bx + close_w &&
+                input.touch_y >= by && input.touch_y <= by + bh;
+            bool tap_browse = input.touch_tap &&
+                input.touch_x >= br_x && input.touch_x <= br_x + browse_w &&
+                input.touch_y >= by && input.touch_y <= by + bh;
+
+            if (tap_close || ((input.pressed & (SCE_CTRL_CROSS | SCE_CTRL_START)) && choice == 0))
+                return 0;
+
+            bool do_browse = tap_browse ||
+                             ((input.pressed & SCE_CTRL_SQUARE) != 0) ||
+                             ((input.pressed & SCE_CTRL_CROSS) != 0 && choice == 1);
+            if (do_browse) {
+                char rom_path[512];
+                rom_path[0] = '\0';
+                if (vita_gui_run_browser(rom_path, "ux0:/data/uae4all/kickstarts", 12) == 1 && rom_path[0] != '\0') {
+                    if (uae4all_init_rom(rom_path) != -1) {
+                        strncpy(romfile, rom_path, sizeof(romfile) - 1);
+                        romfile[sizeof(romfile) - 1] = '\0';
+                        strncpy(custom_kickrom, rom_path, sizeof(custom_kickrom) - 1);
+                        custom_kickrom[sizeof(custom_kickrom) - 1] = '\0';
+                        kickstart = 4;
+                        kickstart_warning = 0;
+                        return 1;
+                    } else {
+                        vita_show_message_box("Invalid Kickstart", "Selected file could not be loaded as an Amiga Kickstart ROM.", "OK (X)");
+                    }
+                }
+                sceCtrlPeekBufferPositive(0, &input.pad, 1);
+                input.prev_pad = input.pad;
+                continue;
+            }
+        }
+
+        SDL_FillRect(prSDLScreen, NULL, to_sdl_color(RGBA8(7, 10, 18, 240)));
+
+        vita_draw_rounded_rect(dx - 3.0f, dy - 3.0f, dw + 6.0f, dh + 6.0f, 12.0f, RGBA8(220, 42, 62, 55));
+        vita_draw_rounded_rect(dx, dy, dw, dh, 10.0f, RGBA8(15, 20, 34, 255));
+        vita_draw_rounded_rect_outline(dx, dy, dw, dh, 10.0f, 1.5f, RGBA8(68, 86, 122, 255));
+
+        vita_draw_rounded_rect(dx + 2.0f, dy + 2.0f, dw - 4.0f, 84.0f, 8.0f, RGBA8(22, 30, 50, 255));
+        vita_draw_rounded_rect(dx + 2.0f, dy + 2.0f, 6.0f, 84.0f, 3.0f, VITA_COLOR_AMIGA_RED);
+        SDL_Rect hdr_div = { (Sint16)(dx + 14.0f), (Sint16)(dy + 86.0f), (Uint16)(dw - 28.0f), 1 };
+        SDL_FillRect(prSDLScreen, &hdr_div, to_sdl_color(RGBA8(44, 58, 88, 255)));
+
+        if (chip) {
+            SDL_Rect dst_chip = { (Sint16)(dx + 22.0f), (Sint16)(dy + 10.0f), 0, 0 };
+            SDL_BlitSurface(chip, NULL, prSDLScreen, &dst_chip);
+        }
+
+        const char *alert_badge = (highlight_model == 4) ? "CD32 BIOS REQUIRED" : "SYSTEM BIOS ALERT";
+        vita_draw_badge(dx + 106.0f, dy + 16.0f, alert_badge, VITA_COLOR_AMIGA_RED, VITA_COLOR_TEXT_WHITE);
+        vita_draw_text(dx + 286.0f, dy + 17.0f, VITA_COLOR_TEXT_WHITE, 1.18f, "KICKSTART ROM MISSING");
+        vita_draw_text_right(dx + dw - 24.0f, dy + 20.0f, RGBA8(130, 152, 188, 255), 0.78f, "AMIGA SYSTEM ROM");
+
+        char sub_buf[140];
+        vita_truncate_text(sub_line, dw - 134.0f, 0.88f, sub_buf, sizeof(sub_buf));
+        vita_draw_text(dx + 106.0f, dy + 50.0f, RGBA8(210, 224, 245, 255), 0.88f, sub_buf);
+
+        float px = dx + 22.0f;
+        float py = dy + 98.0f;
+        float pw = dw - 44.0f;
+        float ph = 46.0f;
+        vita_draw_rounded_rect(px, py, pw, ph, 7.0f, RGBA8(19, 27, 44, 255));
+        vita_draw_rounded_rect_outline(px, py, pw, ph, 7.0f, 1.0f, RGBA8(48, 68, 108, 255));
+        vita_draw_rounded_rect(px, py + 4.0f, 4.0f, ph - 8.0f, 2.0f, VITA_COLOR_AMIGA_BLUE);
+        vita_draw_badge(px + 14.0f, py + 12.0f, "COPY TO", VITA_COLOR_AMIGA_BLUE, VITA_COLOR_TEXT_WHITE);
+        vita_draw_text(px + 94.0f, py + 14.0f, VITA_COLOR_AMIGA_ORANGE, 0.88f, "ux0:/data/uae4all/kickstarts/");
+
+        char req_buf[64];
+        vita_truncate_text(req_line, 290.0f, 0.80f, req_buf, sizeof(req_buf));
+        vita_draw_badge(px + pw - (float)vita_get_text_width(0.80f, req_buf) - 28.0f, py + 12.0f,
+            req_buf, RGBA8(38, 52, 82, 255), RGBA8(225, 238, 255, 255));
+
+        vita_draw_text(px + 2.0f, dy + 154.0f, RGBA8(145, 165, 198, 255), 0.76f, "SUPPORTED KICKSTART ROM IMAGES BY MODEL:");
+
+        float col_w = (pw - 14.0f) * 0.5f;
+        float row_h = 64.0f;
+        float grid_y = dy + 174.0f;
+
+        for (int m = 0; m < 6; m++) {
+            int col = m % 2;
+            int row = m / 2;
+            float cx = px + (float)col * (col_w + 14.0f);
+            float cy = grid_y + (float)row * (row_h + 9.0f);
+            bool active = (m == highlight_model);
+
+            unsigned int cbg = active ? RGBA8(28, 42, 68, 255) : RGBA8(20, 27, 42, 255);
+            unsigned int cbdr = active ? refs[m].accent : RGBA8(42, 54, 78, 255);
+            vita_draw_rounded_rect(cx, cy, col_w, row_h, 7.0f, cbg);
+            vita_draw_rounded_rect_outline(cx, cy, col_w, row_h, 7.0f, active ? 1.8f : 1.0f, cbdr);
+            vita_draw_rounded_rect(cx + 2.0f, cy + 6.0f, 4.0f, row_h - 12.0f, 2.0f, refs[m].accent);
+
+            vita_draw_badge(cx + 14.0f, cy + 9.0f, refs[m].tag, refs[m].accent, RGBA8(10, 14, 22, 255));
+            int tag_w = vita_get_text_width(0.80f, refs[m].tag) + 18;
+            vita_draw_text(cx + 18.0f + (float)tag_w, cy + 11.0f,
+                active ? VITA_COLOR_TEXT_WHITE : RGBA8(224, 232, 246, 255), 0.84f, refs[m].model);
+            if (active) {
+                vita_draw_badge(cx + col_w - 86.0f, cy + 9.0f, "NEEDED", VITA_COLOR_AMIGA_RED, VITA_COLOR_TEXT_WHITE);
+            }
+
+            char rom_buf[96];
+            vita_truncate_text(refs[m].roms, col_w - 28.0f, 0.76f, rom_buf, sizeof(rom_buf));
+            vita_draw_text(cx + 14.0f, cy + 37.0f,
+                active ? RGBA8(190, 226, 255, 255) : VITA_COLOR_TEXT_MUTED, 0.76f, rom_buf);
+        }
+
+        vita_draw_rounded_rect(start_bx, by, close_w, bh, 7.0f,
+            choice == 0 ? VITA_COLOR_AMIGA_RED : RGBA8(26, 35, 54, 255));
+        vita_draw_rounded_rect_outline(start_bx, by, close_w, bh, 7.0f, 1.2f,
+            choice == 0 ? VITA_COLOR_TEXT_WHITE : RGBA8(56, 72, 102, 255));
+        vita_draw_button_glyph(start_bx + 24.0f, by + 9.0f, VITA_BTN_CIRCLE);
+        vita_draw_text(start_bx + 56.0f, by + 12.0f, VITA_COLOR_TEXT_WHITE, 0.90f, "Close");
+
+        vita_draw_rounded_rect(br_x, by, browse_w, bh, 7.0f,
+            choice == 1 ? VITA_COLOR_AMIGA_BLUE : RGBA8(26, 35, 54, 255));
+        vita_draw_rounded_rect_outline(br_x, by, browse_w, bh, 7.0f, 1.2f,
+            choice == 1 ? VITA_COLOR_TEXT_WHITE : RGBA8(56, 72, 102, 255));
+        vita_draw_button_glyph(br_x + 22.0f, by + 9.0f, choice == 1 ? VITA_BTN_CROSS : VITA_BTN_SQUARE);
+        vita_draw_text(br_x + 54.0f, by + 12.0f, VITA_COLOR_TEXT_WHITE, 0.90f, "Browse ROM...");
+
+        SDL_Flip(prSDLScreen);
+        SDL_Delay(16);
+    }
+}
+
+int vita_show_update_popup(int manual_trigger)
+{
+    vita_gui_init();
+
+    if (manual_trigger || !vita_updater_has_update()) {
+        if (manual_trigger) {
+            vita_gui_draw_progress("Checking for Updates", "github.com/theheroGAC/UAE4ALL2-HD-VITA", 0.35f, "v" UAE4ALL_VITA_VERSION);
+            int st = vita_updater_check_now();
+            if (st == VITA_UPD_NO_NET) {
+                vita_show_message_box("Check for Updates", "Wi-Fi is not connected.\nConnect to a wireless network and try again.", "OK (X)");
+                return 0;
+            }
+            if (st == VITA_UPD_UP_TO_DATE) {
+                vita_show_message_box("Up to Date", "No update available.\nCurrent installed version: v" UAE4ALL_VITA_VERSION, "OK (X)");
+                return 0;
+            }
+            if (st == VITA_UPD_ERROR) {
+                char msg[320];
+                snprintf(msg, sizeof(msg), "Unable to reach GitHub Releases:\n%s",
+                    vita_updater_last_error()[0] ? vita_updater_last_error() : "Connection error");
+                vita_show_message_box("Update Check Failed", msg, "OK (X)");
+                return 0;
+            }
+        } else if (!vita_updater_has_update()) {
+            return 0;
+        }
+    }
+
+    char lines[96][112];
+    int total_lines = 0;
+    const char *raw = vita_updater_release_notes();
+    if (!raw || !raw[0])
+        raw = "New release available on github.com/theheroGAC/UAE4ALL2-HD-VITA.";
+
+    const float max_notes_w = 724.0f;
+    const char *p = raw;
+    while (*p && total_lines < 96) {
+        if (*p == '\r') {
+            p++;
+            continue;
+        }
+        if (*p == '\n') {
+            lines[total_lines++][0] = '\0';
+            p++;
+            continue;
+        }
+        char cur_line[112] = "";
+        while (*p && *p != '\n' && *p != '\r') {
+            while (*p == ' ' || *p == '\t')
+                p++;
+            if (!*p || *p == '\n' || *p == '\r')
+                break;
+            char word[96];
+            int wi = 0;
+            while (*p && *p != ' ' && *p != '\t' && *p != '\n' && *p != '\r' && wi < 92)
+                word[wi++] = *p++;
+            word[wi] = '\0';
+
+            char cand[112];
+            if (cur_line[0])
+                snprintf(cand, sizeof(cand), "%s %s", cur_line, word);
+            else
+                snprintf(cand, sizeof(cand), "%s", word);
+
+            if (vita_get_text_width(0.80f, cand) <= (int)max_notes_w) {
+                snprintf(cur_line, sizeof(cur_line), "%s", cand);
+            } else {
+                if (cur_line[0] && total_lines < 96)
+                    snprintf(lines[total_lines++], sizeof(lines[0]), "%s", cur_line);
+                snprintf(cur_line, sizeof(cur_line), "%s", word);
+            }
+        }
+        if (cur_line[0] && total_lines < 96)
+            snprintf(lines[total_lines++], sizeof(lines[0]), "%s", cur_line);
+        if (*p == '\n' || *p == '\r')
+            p++;
+    }
+    if (total_lines == 0) {
+        snprintf(lines[0], sizeof(lines[0]), "New release available on GitHub.");
+        total_lines = 1;
+    }
+
+    VitaInputState input;
+    memset(&input, 0, sizeof(input));
+    sceCtrlPeekBufferPositive(0, &input.pad, 1);
+    input.prev_pad = input.pad;
+
+    int choice = 0;
+    int scroll = 0;
+    const int vis_lines = 8;
+    int frame_count = 0;
+    float rot_x = 0.0f;
+    float rot_y = 0.0f;
+
+    float dw = 820.0f, dh = 456.0f;
+    float dx = (VITA_SCREEN_W - dw) * 0.5f;
+    float dy = (VITA_SCREEN_H - dh) * 0.5f;
+    float by = dy + dh - 56.0f;
+    float bh = 40.0f;
+    float dl_w = 244.0f;
+    float lat_w = 186.0f;
+    float gap_b = 24.0f;
+    float dl_x = dx + (dw - (dl_w + lat_w + gap_b)) * 0.5f;
+    float lat_x = dl_x + dl_w + gap_b;
+
+    const char *latest_v = vita_updater_latest_version();
+
+    while (1) {
+        vita_gui_update_input(&input);
+        frame_count++;
+        rot_x += 0.04f;
+        rot_y += 0.06f;
+
+        if (frame_count > 6) {
+            if (input.pressed & (SCE_CTRL_LEFT | SCE_CTRL_RIGHT))
+                choice = 1 - choice;
+            if ((input.pressed & SCE_CTRL_UP) && scroll > 0)
+                scroll--;
+            if ((input.pressed & SCE_CTRL_DOWN) && scroll + vis_lines < total_lines)
+                scroll++;
+
+            bool tap_dl = input.touch_tap &&
+                input.touch_x >= dl_x && input.touch_x <= dl_x + dl_w &&
+                input.touch_y >= by && input.touch_y <= by + bh;
+            bool tap_later = input.touch_tap &&
+                input.touch_x >= lat_x && input.touch_x <= lat_x + lat_w &&
+                input.touch_y >= by && input.touch_y <= by + bh;
+
+            if (tap_later || (input.pressed & SCE_CTRL_CIRCLE) || ((input.pressed & SCE_CTRL_CROSS) && choice == 1)) {
+                vita_updater_mark_seen(latest_v);
+                return 0;
+            }
+
+            if (tap_dl || ((input.pressed & SCE_CTRL_CROSS) && choice == 0)) {
+                char saved_vpk[256] = "";
+                char err_buf[256] = "";
+                if (vita_updater_download_vpk(saved_vpk, sizeof(saved_vpk), err_buf, sizeof(err_buf))) {
+                    vita_updater_mark_seen(latest_v);
+                    char ok_msg[384];
+                    snprintf(ok_msg, sizeof(ok_msg),
+                        "Update v%s downloaded successfully!\nSaved to: %s\n\nOpen VitaShell and install the VPK to complete the update.",
+                        latest_v, saved_vpk);
+                    vita_show_message_box("Download Complete", ok_msg, "OK (X)");
+                    return 1;
+                } else {
+                    vita_show_message_box("Update Download", err_buf[0] ? err_buf : "Download cancelled or failed.", "OK (X)");
+                }
+                sceCtrlPeekBufferPositive(0, &input.pad, 1);
+                input.prev_pad = input.pad;
+                continue;
+            }
+        }
+
+        SDL_FillRect(prSDLScreen, NULL, to_sdl_color(RGBA8(7, 10, 18, 240)));
+
+        vita_draw_rounded_rect(dx - 3.0f, dy - 3.0f, dw + 6.0f, dh + 6.0f, 12.0f, RGBA8(34, 197, 94, 52));
+        vita_draw_rounded_rect(dx, dy, dw, dh, 10.0f, RGBA8(15, 20, 34, 255));
+        vita_draw_rounded_rect_outline(dx, dy, dw, dh, 10.0f, 1.5f, VITA_COLOR_AMIGA_BLUE);
+
+        vita_draw_rounded_rect(dx + 2.0f, dy + 2.0f, dw - 4.0f, 74.0f, 8.0f, RGBA8(20, 29, 48, 255));
+        vita_draw_rounded_rect(dx + 2.0f, dy + 2.0f, 6.0f, 74.0f, 3.0f, VITA_COLOR_SUCCESS);
+        vita_draw_boing_ball_3d(dx + 44.0f, dy + 39.0f, 20.0f, rot_x, rot_y);
+
+        vita_draw_badge(dx + 78.0f, dy + 14.0f, "NEW UPDATE", VITA_COLOR_SUCCESS, RGBA8(10, 16, 24, 255));
+        vita_draw_text(dx + 196.0f, dy + 15.0f, VITA_COLOR_TEXT_WHITE, 1.18f, "Nuova versione disponibile!");
+        vita_draw_text(dx + 78.0f, dy + 44.0f, RGBA8(175, 205, 245, 255), 0.82f,
+            "github.com/theheroGAC/UAE4ALL2-HD-VITA");
+
+        float vx = dx + 22.0f;
+        float vy = dy + 86.0f;
+        float vw = dw - 44.0f;
+        float vh = 50.0f;
+        vita_draw_rounded_rect(vx, vy, vw, vh, 7.0f, RGBA8(19, 27, 44, 255));
+        vita_draw_rounded_rect_outline(vx, vy, vw, vh, 7.0f, 1.0f, RGBA8(46, 66, 102, 255));
+        vita_draw_badge(vx + 14.0f, vy + 14.0f, "INSTALLED", RGBA8(45, 58, 84, 255), VITA_COLOR_TEXT_MUTED);
+        vita_draw_text(vx + 112.0f, vy + 16.0f, VITA_COLOR_TEXT_WHITE, 0.94f, "v" UAE4ALL_VITA_VERSION);
+        vita_draw_text(vx + 188.0f, vy + 16.0f, VITA_COLOR_AMIGA_ORANGE, 0.94f, "->");
+        vita_draw_badge(vx + 226.0f, vy + 14.0f, "LATEST", VITA_COLOR_SUCCESS, RGBA8(10, 16, 24, 255));
+        char lat_ver_lbl[48];
+        snprintf(lat_ver_lbl, sizeof(lat_ver_lbl), "v%s", latest_v);
+        vita_draw_text(vx + 306.0f, vy + 16.0f, VITA_COLOR_SUCCESS, 0.96f, lat_ver_lbl);
+        vita_draw_text_right(vx + vw - 14.0f, vy + 17.0f, RGBA8(145, 168, 205, 255), 0.78f, "Packages saved to ux0:/pkgs/");
+
+        vita_draw_text(vx + 2.0f, dy + 146.0f, RGBA8(148, 170, 205, 255), 0.76f, "RELEASE NOTES (UP / DOWN TO SCROLL):");
+
+        float nx = vx;
+        float ny = dy + 166.0f;
+        float nw = vw;
+        float nh = 216.0f;
+        vita_draw_rounded_rect(nx, ny, nw, nh, 7.0f, RGBA8(12, 17, 29, 255));
+        vita_draw_rounded_rect_outline(nx, ny, nw, nh, 7.0f, 1.0f, RGBA8(40, 54, 82, 255));
+
+        for (int i = 0; i < vis_lines; i++) {
+            int li = scroll + i;
+            if (li >= total_lines)
+                break;
+            unsigned int col = (lines[li][0] == '-' || lines[li][0] == '*' || lines[li][0] == '#')
+                ? RGBA8(165, 220, 255, 255) : RGBA8(224, 232, 246, 255);
+            vita_draw_text(nx + 16.0f, ny + 12.0f + (float)i * 24.0f, col, 0.80f, lines[li]);
+        }
+
+        if (total_lines > vis_lines) {
+            float track_h = nh - 20.0f;
+            float thumb_h = track_h * ((float)vis_lines / (float)total_lines);
+            if (thumb_h < 22.0f) thumb_h = 22.0f;
+            float max_s = (float)(total_lines - vis_lines);
+            float thumb_y = ny + 10.0f + (track_h - thumb_h) * ((float)scroll / max_s);
+            vita_draw_rounded_rect(nx + nw - 10.0f, ny + 10.0f, 4.0f, track_h, 2.0f, RGBA8(32, 42, 64, 255));
+            vita_draw_rounded_rect(nx + nw - 10.0f, thumb_y, 4.0f, thumb_h, 2.0f, VITA_COLOR_AMIGA_BLUE);
+        }
+
+        vita_draw_rounded_rect(dl_x, by, dl_w, bh, 7.0f,
+            choice == 0 ? VITA_COLOR_SUCCESS : RGBA8(26, 35, 54, 255));
+        vita_draw_rounded_rect_outline(dl_x, by, dl_w, bh, 7.0f, 1.2f,
+            choice == 0 ? VITA_COLOR_TEXT_WHITE : RGBA8(56, 72, 102, 255));
+        vita_draw_button_glyph(dl_x + 22.0f, by + 9.0f, VITA_BTN_CROSS);
+        vita_draw_text(dl_x + 54.0f, by + 12.0f,
+            choice == 0 ? RGBA8(10, 16, 24, 255) : VITA_COLOR_TEXT_WHITE, 0.90f, "Download VPK");
+
+        vita_draw_rounded_rect(lat_x, by, lat_w, bh, 7.0f,
+            choice == 1 ? VITA_COLOR_AMIGA_RED : RGBA8(26, 35, 54, 255));
+        vita_draw_rounded_rect_outline(lat_x, by, lat_w, bh, 7.0f, 1.2f,
+            choice == 1 ? VITA_COLOR_TEXT_WHITE : RGBA8(56, 72, 102, 255));
+        vita_draw_button_glyph(lat_x + 24.0f, by + 9.0f, VITA_BTN_CIRCLE);
+        vita_draw_text(lat_x + 56.0f, by + 12.0f, VITA_COLOR_TEXT_WHITE, 0.90f, "Later");
+
+        SDL_Flip(prSDLScreen);
+        SDL_Delay(16);
+    }
+}
+
 void vita_gui_draw_progress(const char *title, const char *subtitle, float fraction, const char *item_name)
 {
     vita_gui_init();
@@ -1563,6 +2260,7 @@ void vita_gui_show_launch_loading(const char *game_name)
     vita_gui_init();
     SDL_SetVideoModeScaling(0, 0, VITA_SCREEN_W, VITA_SCREEN_H);
     SDL_SetVideoModeBilinear(1);
+    vita_reset_auto_display_scaling();
 
     const char *title = "Caricamento in corso...";
     const char *sub = (game_name && game_name[0]) ? game_name : "Avvio Amiga...";
@@ -1960,12 +2658,22 @@ int run_overlay_vita(void)
 
     VitaInputState input;
     VitaSystemInfo sysinfo;
-    char item_turbo[64];
-    const char *items[8];
     extern int vita_turbo_toggle;
     extern int vita_fast_forward;
+    extern char *savestate_filename;
+    extern char *screenshot_filename;
+    extern int vkbd_mode;
+    extern int mainMenu_joyPort;
+    extern int mainMenu_shader;
+    extern int saveMenu_n_savestate;
+    extern int mainMenu_case;
+    static int s_quick_slot = 1;
+    if (saveMenu_n_savestate >= 1 && saveMenu_n_savestate <= 10)
+        s_quick_slot = saveMenu_n_savestate;
+
+    const int total_items = 14;
     int selected = 0;
-    int frame_count = 0;
+    int exit_mode = 1;
     memset(&input, 0, sizeof(input));
     sceCtrlPeekBufferPositive(0, &input.pad, 1);
     input.prev_pad = input.pad;
@@ -1976,103 +2684,231 @@ int run_overlay_vita(void)
     while (1) {
         vita_gui_update_input(&input);
         vita_gui_update_system_info(&sysinfo);
-        frame_count++;
-
-        snprintf(item_turbo, sizeof(item_turbo), "Turbo Mode: %s", (vita_fast_forward || vita_turbo_toggle) ? "ON" : "OFF");
-        items[0] = "Resume";
-        items[1] = "Virtual Keyboard";
-        items[2] = item_turbo;
-        items[3] = "Save State";
-        items[4] = "Load State";
-        items[5] = "Eject DF0";
-        items[6] = "Eject CD32";
-        items[7] = "Screenshot";
 
         if (input.pressed & (SCE_CTRL_CIRCLE | SCE_CTRL_START)) {
             buttonStart[0] = 0;
             buttonSelect[0] = 0;
             mainMenu_case = MAIN_MENU_CASE_RUN;
+            exit_mode = 1;
             break;
         }
         if (input.pressed & SCE_CTRL_UP) {
             selected--;
-            if (selected < 0) selected = 7;
+            if (selected < 0) selected = total_items - 1;
         }
         if (input.pressed & SCE_CTRL_DOWN) {
             selected++;
-            if (selected > 7) selected = 0;
+            if (selected >= total_items) selected = 0;
         }
-        if ((input.pressed & (SCE_CTRL_LEFT | SCE_CTRL_RIGHT)) && selected == 2) {
-            vita_turbo_toggle = !vita_turbo_toggle;
-            vita_fast_forward = vita_turbo_toggle;
+
+        int dir = 0;
+        if (input.pressed & SCE_CTRL_RIGHT) dir = 1;
+        if (input.pressed & SCE_CTRL_LEFT) dir = -1;
+
+        if (dir != 0) {
+            if (selected == 2) {
+                vita_turbo_toggle = !vita_turbo_toggle;
+                vita_fast_forward = vita_turbo_toggle;
+            } else if (selected == 3) {
+                s_quick_slot += dir;
+                if (s_quick_slot < 1) s_quick_slot = 10;
+                if (s_quick_slot > 10) s_quick_slot = 1;
+            } else if (selected == 7 && cdrom_get_disc_count() > 1) {
+                int count = cdrom_get_disc_count();
+                int next = (cdrom_get_current_disc() + dir + count) % count;
+                cdrom_select_disc(next);
+            } else if (selected == 8) {
+                mainMenu_joyPort = (mainMenu_joyPort == 1) ? 2 : 1;
+            } else if (selected == 9) {
+                mainMenu_shader = vita_shader_cycle(mainMenu_shader, dir);
+            }
         }
+
         if (input.pressed & SCE_CTRL_CROSS) {
-            extern char *savestate_filename;
-            extern char *screenshot_filename;
             if (selected == 0) {
-                buttonStart[0] = 0;
-                buttonSelect[0] = 0;
                 mainMenu_case = MAIN_MENU_CASE_RUN;
+                exit_mode = 1;
                 break;
             } else if (selected == 1) {
-                extern int vkbd_mode;
                 vkbd_mode = 1;
-                buttonStart[0] = 0;
-                buttonSelect[0] = 0;
                 mainMenu_case = MAIN_MENU_CASE_RUN;
+                exit_mode = 1;
                 break;
             } else if (selected == 2) {
                 vita_turbo_toggle = !vita_turbo_toggle;
                 vita_fast_forward = vita_turbo_toggle;
             } else if (selected == 3) {
-                saveMenu_n_savestate = 1;
+                s_quick_slot = (s_quick_slot % 10) + 1;
+            } else if (selected == 4) {
+                saveMenu_n_savestate = s_quick_slot;
                 make_savestate_filenames(savestate_filename, screenshot_filename);
                 savestate_state = STATE_DOSAVE;
-                buttonStart[0] = 0;
-                buttonSelect[0] = 0;
                 mainMenu_case = MAIN_MENU_CASE_RUN;
+                exit_mode = 1;
                 break;
-            } else if (selected == 4) {
-                saveMenu_n_savestate = 1;
+            } else if (selected == 5) {
+                saveMenu_n_savestate = s_quick_slot;
                 make_savestate_filenames(savestate_filename, screenshot_filename);
                 FILE *state_file = fopen(savestate_filename, "rb");
                 if (state_file) {
                     fclose(state_file);
                     savestate_state = STATE_DORESTORE;
+                    mainMenu_case = MAIN_MENU_CASE_RUN;
+                    exit_mode = 1;
+                    break;
+                } else {
+                    vita_show_message_box("Load State", "No save state exists in the selected slot.", "OK (X)");
                 }
-                buttonStart[0] = 0;
-                buttonSelect[0] = 0;
-                mainMenu_case = MAIN_MENU_CASE_RUN;
-                break;
-            } else if (selected == 5) {
-                uae4all_image_file0[0] = '\0';
-                gui_update();
-                buttonStart[0] = 0;
-                buttonSelect[0] = 0;
-                mainMenu_case = MAIN_MENU_CASE_RUN;
-                break;
             } else if (selected == 6) {
-                cdrom_close_image();
-                buttonStart[0] = 0;
-                buttonSelect[0] = 0;
+                char tmp_df[256];
+                strcpy(tmp_df, uae4all_image_file0);
+                strcpy(uae4all_image_file0, uae4all_image_file1);
+                strcpy(uae4all_image_file1, tmp_df);
+                gui_update();
+                gui_set_message("Swapped DF0 <-> DF1", 90);
                 mainMenu_case = MAIN_MENU_CASE_RUN;
+                exit_mode = 1;
                 break;
-            } else {
+            } else if (selected == 7) {
+                int count = cdrom_get_disc_count();
+                if (count > 1) {
+                    int next = (cdrom_get_current_disc() + 1) % count;
+                    if (cdrom_select_disc(next)) {
+                        char disc_msg[64];
+                        snprintf(disc_msg, sizeof(disc_msg), "CD32 Disc %d / %d", next + 1, count);
+                        gui_set_message(disc_msg, 90);
+                    }
+                    mainMenu_case = MAIN_MENU_CASE_RUN;
+                    exit_mode = 1;
+                    break;
+                }
+            } else if (selected == 8) {
+                mainMenu_joyPort = (mainMenu_joyPort == 1) ? 2 : 1;
+            } else if (selected == 9) {
+                mainMenu_shader = vita_shader_cycle(mainMenu_shader, 1);
+            } else if (selected == 10) {
                 vita_screenshot_request = 1;
-                buttonStart[0] = 0;
-                buttonSelect[0] = 0;
                 mainMenu_case = MAIN_MENU_CASE_RUN;
+                exit_mode = 1;
+                break;
+            } else if (selected == 11) {
+                vita_cover_shot_request = 1;
+                mainMenu_case = MAIN_MENU_CASE_RUN;
+                exit_mode = 1;
+                break;
+            } else if (selected == 12) {
+                uae4all_image_file0[0] = '\0';
+                cdrom_close_image();
+                gui_update();
+                mainMenu_case = MAIN_MENU_CASE_RUN;
+                exit_mode = 1;
+                break;
+            } else if (selected == 13) {
+                bReloadKickstart = 1;
+                mainMenu_case = MAIN_MENU_CASE_RESET;
+                exit_mode = 2;
                 break;
             }
         }
 
+        int old_slot = saveMenu_n_savestate;
+        saveMenu_n_savestate = s_quick_slot;
+        make_savestate_filenames(savestate_filename, screenshot_filename);
+        saveMenu_n_savestate = old_slot;
+        FILE *probe = fopen(savestate_filename, "rb");
+        bool slot_has_state = (probe != NULL);
+        if (probe) fclose(probe);
+
+        char slot_val[48];
+        snprintf(slot_val, sizeof(slot_val), "Slot %d (%s)", s_quick_slot, slot_has_state ? "SAVED" : "EMPTY");
+
+        const char *df0_name = uae4all_image_file0[0] ? (strrchr(uae4all_image_file0, '/') ? strrchr(uae4all_image_file0, '/') + 1 : uae4all_image_file0) : "Empty";
+        const char *df1_name = uae4all_image_file1[0] ? (strrchr(uae4all_image_file1, '/') ? strrchr(uae4all_image_file1, '/') + 1 : uae4all_image_file1) : "Empty";
+        char swap_sub[160];
+        snprintf(swap_sub, sizeof(swap_sub), "DF0: %s  |  DF1: %s", df0_name, df1_name);
+
+        char disc_val[64];
+        int cd_count = cdrom_get_disc_count();
+        if (cd_count > 1)
+            snprintf(disc_val, sizeof(disc_val), "Disc %d / %d", cdrom_get_current_disc() + 1, cd_count);
+        else if (cdrom_is_inserted)
+            snprintf(disc_val, sizeof(disc_val), "Single CD Inserted");
+        else
+            snprintf(disc_val, sizeof(disc_val), "No Multi-Disc M3U");
+
+        char save_sub[64];
+        snprintf(save_sub, sizeof(save_sub), "Save current state into Slot %d", s_quick_slot);
+        char load_sub[64];
+        snprintf(load_sub, sizeof(load_sub), "Restore state from Slot %d", s_quick_slot);
+
         SDL_FillRect(prSDLScreen, NULL, to_sdl_color(VITA_COLOR_OVERLAY_BG));
         vita_draw_header("Quick Menu", VITA_TAB_FLOPPY, &sysinfo);
-        for (int i = 0; i < 8; i++) {
-            float y = 68.0f + (float)i * 50.0f;
-            vita_draw_button_item(80.0f, y, VITA_SCREEN_W - 160.0f, 40.0f, items[i], NULL, NULL, selected == i, false);
+
+        const float start_y = 64.0f;
+        const float item_h = 46.0f;
+        const float item_gap = 6.0f;
+        const int visible_items = vita_list_visible_rows(start_y, item_h, item_gap);
+        int first_item = selected >= visible_items ? selected - visible_items + 1 : 0;
+
+        for (int i = 0; i < visible_items; i++) {
+            int item = first_item + i;
+            if (item >= total_items) break;
+            float y = start_y + (float)i * (item_h + item_gap);
+            bool focused = (selected == item);
+            switch (item) {
+                case 0:
+                    vita_draw_button_item(40.0f, y, VITA_SCREEN_W - 80.0f, item_h, "Resume Game", "Return to Amiga emulation", "PLAY", focused, false);
+                    break;
+                case 1:
+                    vita_draw_button_item(40.0f, y, VITA_SCREEN_W - 80.0f, item_h, "Virtual Keyboard", "Open Amiga on-screen keyboard", "VKBD", focused, false);
+                    break;
+                case 2:
+                    vita_draw_switch_item(40.0f, y, VITA_SCREEN_W - 80.0f, item_h, "Turbo Mode", (vita_fast_forward || vita_turbo_toggle) != 0, focused);
+                    break;
+                case 3:
+                    vita_draw_selector_item(40.0f, y, VITA_SCREEN_W - 80.0f, item_h, "Active Savestate Slot", slot_val, focused);
+                    break;
+                case 4:
+                    vita_draw_button_item(40.0f, y, VITA_SCREEN_W - 80.0f, item_h, "Quick Save State", save_sub, "SAVE", focused, false);
+                    break;
+                case 5:
+                    vita_draw_button_item(40.0f, y, VITA_SCREEN_W - 80.0f, item_h, "Quick Load State", load_sub, "LOAD", focused, false);
+                    break;
+                case 6:
+                    vita_draw_button_item(40.0f, y, VITA_SCREEN_W - 80.0f, item_h, "Swap Floppy DF0 <-> DF1", swap_sub, "SWAP", focused, false);
+                    break;
+                case 7:
+                    vita_draw_selector_item(40.0f, y, VITA_SCREEN_W - 80.0f, item_h, "Switch CD32 Multi-Disc", disc_val, focused);
+                    break;
+                case 8:
+                    vita_draw_selector_item(40.0f, y, VITA_SCREEN_W - 80.0f, item_h, "Joystick Port", (mainMenu_joyPort == 1) ? "Amiga Port 0 (Mouse Port)" : "Amiga Port 1 (Joystick Port)", focused);
+                    break;
+                case 9:
+                    vita_draw_selector_item(40.0f, y, VITA_SCREEN_W - 80.0f, item_h, "Display Shader / Filter", vita_shader_label(mainMenu_shader), focused);
+                    break;
+                case 10:
+                    vita_draw_button_item(40.0f, y, VITA_SCREEN_W - 80.0f, item_h, "Take Screenshot", "Save timestamped PNG in screenshots/", "SHOT", focused, false);
+                    break;
+                case 11:
+                    vita_draw_button_item(40.0f, y, VITA_SCREEN_W - 80.0f, item_h, "Save Frame as Game Cover", "Use current game screen as Library cover", "COVER", focused, false);
+                    break;
+                case 12:
+                    vita_draw_button_item(40.0f, y, VITA_SCREEN_W - 80.0f, item_h, "Eject DF0 & CD32", "Remove disk from DF0 and close CD image", "EJECT", focused, false);
+                    break;
+                case 13:
+                    vita_draw_button_item(40.0f, y, VITA_SCREEN_W - 80.0f, item_h, "Reboot Amiga", "Hard reset virtual Amiga system", "RESET", focused, false);
+                    break;
+            }
         }
-        vita_draw_footer("CROSS SELECT", "CIRCLE/START RESUME");
+        vita_draw_list_page_indicator(selected, total_items, visible_items);
+
+        SDL_Rect ftr_r = { 0, VITA_SCREEN_H - 42, VITA_SCREEN_W, 42 };
+        SDL_FillRect(prSDLScreen, &ftr_r, to_sdl_color(VITA_COLOR_FOOTER));
+        vita_draw_rounded_rect_outline(0, VITA_SCREEN_H - 42, VITA_SCREEN_W, 42, 0.0f, 1.0f, VITA_COLOR_CARD_BORDER);
+        vita_draw_hint_item(24.0f, VITA_SCREEN_H - 32.0f, VITA_BTN_CROSS, "SELECT");
+        vita_draw_hint_item(160.0f, VITA_SCREEN_H - 32.0f, VITA_BTN_CIRCLE, "RESUME");
+        vita_draw_hint_item(296.0f, VITA_SCREEN_H - 32.0f, VITA_BTN_DPAD, "CHANGE VALUE");
+
         SDL_Flip(prSDLScreen);
         SDL_Delay(16);
     }
@@ -2080,7 +2916,9 @@ int run_overlay_vita(void)
     buttonStart[0] = 0;
     buttonSelect[0] = 0;
     inside_menu = 0;
-    return 1;
+    setCpuSpeed();
+    vita_gui_shutdown();
+    return exit_mode;
 }
 
 static int s_launch_media_override = -1;
@@ -2175,27 +3013,28 @@ static int vita_start_action_impl(int force_restart)
     }
 
     if (kickstart_warning) {
+        int resolved = 0;
         if (kickstart == 6)
-            vita_show_message_box("Kickstart CD32 Missing", "CD32 requires kick40060.CD32 AND kick40060.CD32.ext (or 1MB combined ROM) in ux0:/data/uae4all/kickstarts/.", "OK (X)");
-        else
-            vita_show_message_box("Kickstart Missing",
-                "Kickstart ROM not found in ux0:/data/uae4all/kickstarts/\n\n"
-                "Supported ROMs:\n"
-                "A500/A2000: kick13.rom, kick34005.A500 (KS 1.3)\n"
-                "A500+: kick20.rom, kick37175.A500 (KS 2.04)\n"
-                "A600: kick37350.A600 (KS 2.05), kick40063.A600 (KS 3.1)\n"
-                "A1200: kick39106.A1200 (KS 3.0), kick40068.A1200 (KS 3.1)\n"
-                "A4000: kick39106.A4000 (KS 3.0), kick40068.A4000 (KS 3.1)\n"
-                "CD32: kick40060.CD32 + kick40060.CD32.ext\n"
-                "CDTV: kick13.rom + kick34005.CDTV",
-                "OK (X)");
-        return 0;
+            resolved = vita_show_kickstart_missing_box("Amiga CD32 requires main BIOS and Extended ROM images.", "kick40060.CD32 + .ext", 4);
+        else {
+            int hl = 0;
+            if (kickstart == 2) hl = 1;
+            else if (kickstart == 11 || kickstart == 12) hl = 2;
+            else if (kickstart == 3 || kickstart == 13 || kickstart == 14 || kickstart == 15 || kickstart == 16) hl = 3;
+            else if (kickstart == 4) hl = 5;
+            resolved = vita_show_kickstart_missing_box("Copy a Kickstart ROM into ux0:/data/uae4all/kickstarts/ or browse to select one.", "ROM file missing", hl);
+        }
+        if (!resolved)
+            return 0;
     }
 
     if (eject_result == 3)
         bReloadKickstart = 0;
     else if ((media_prepared && emulating && media_reboot) || force_restart)
         bReloadKickstart = 1;
+
+    vita_remap_apply_for_active_game();
+    vita_record_active_recent();
 
     mainMenu_case = MAIN_MENU_CASE_RUN;
     return 1;
@@ -2241,8 +3080,16 @@ int run_mainMenu_vita(void)
         mainMenu_case = MAIN_MENU_CASE_RESET;
     }
 
+    vita_updater_boot_start();
+
     while (mainMenu_case < 0) {
         vita_gui_update_input(&input);
+        if (!resetOnStartingApp && !s_save_as_ime_active && vita_updater_poll()) {
+            vita_show_update_popup(0);
+            sceCtrlPeekBufferPositive(0, &input.pad, 1);
+            input.prev_pad = input.pad;
+            continue;
+        }
         if (s_save_as_ime_active) {
             s_save_as_ime_result = kbdvita_update();
             if (s_save_as_ime_result == 2 || s_save_as_ime_result == 3) {

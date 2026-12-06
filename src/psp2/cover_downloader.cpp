@@ -14,6 +14,7 @@
 #include <psp2/io/stat.h>
 
 #include "cover_downloader.h"
+#include "vita_updater.h"
 
 extern "C" void vita_gui_draw_progress(const char *title, const char *subtitle, float fraction, const char *item_name);
 
@@ -30,24 +31,7 @@ static int cover_net_init(void)
     if (s_net_inited)
         return 0;
 
-    sceSysmoduleLoadModule(SCE_SYSMODULE_NET);
-    sceSysmoduleLoadModule(SCE_SYSMODULE_HTTP);
-    sceSysmoduleLoadModule(SCE_SYSMODULE_SSL);
-
-    {
-        SceNetInitParam param;
-        memset(&param, 0, sizeof(param));
-        param.memory = malloc(0x40000);
-        param.size = 0x40000;
-        if (!param.memory)
-            return -1;
-        if (sceNetInit(&param) < 0) {
-            free(param.memory);
-            return -1;
-        }
-    }
-
-    if (sceNetCtlInit() < 0)
+    if (vita_net_ensure_init() < 0)
         return -1;
     if (sceSslInit(0x100000) < 0)
         return -1;

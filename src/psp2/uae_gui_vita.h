@@ -141,6 +141,8 @@ void vita_draw_switch_item(float x, float y, float w, float h, const char *title
 void vita_draw_slider_item(float x, float y, float w, float h, const char *title, int val, int min, int max, const char *suffix, bool focused);
 
 void vita_show_message_box(const char *title, const char *message, const char *btn_label);
+int  vita_show_kickstart_missing_box(const char *subtitle, const char *required_hint, int highlight_model);
+int  vita_show_update_popup(int manual_trigger);
 void vita_show_about_box(void);
 bool vita_show_confirm_box(const char *title, const char *message, const char *yes_label, const char *no_label);
 int  vita_show_choice3_box(const char *title, const char *message, const char *b1_label, const char *b2_label, const char *b3_label);
@@ -172,6 +174,10 @@ int  run_overlay_vita(void);
 
 #ifdef __cplusplus
 }
+extern volatile int vita_cover_shot_request;
+void vita_apply_cpu_clock(void);
+void vita_remap_apply_for_active_game(void);
+void vita_record_active_recent(void);
 #endif
 
 #endif

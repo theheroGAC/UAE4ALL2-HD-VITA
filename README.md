@@ -1,4 +1,4 @@
-# UAE4ALL2 HD — PlayStation Vita 1.14
+# UAE4ALL2 HD — PlayStation Vita 1.15
 
 A cleaned PlayStation Vita build of UAE4ALL2 HD, an Amiga emulator based on the UAE4ALL2 project.
 
@@ -26,10 +26,11 @@ uae4all2hd.vpk
 - Pre-bundled official WHDLoad binaries (C:WHDLoad, CD32, DIC, Patcher, RawDIC, WArc, VFS, S:WHDLoad.prefs)
 - Automatic Amiga directory navigation (CD) into game folders for full resource locking
 - Hidden system directories (S, C, Libs, Devs, L, etc.) from the WHDLoad game browser
-- Savestates and thumbnails, savestate slots 1-4 with per-game naming
-- Virtual keyboard, touch controls and analog mouse
+- Savestates with 10 slots, preview thumbnails, and cached date/time metadata (`DD/MM HH:MM`)
+- Virtual keyboard, calibrated front/rear touch controls, analog mouse, and Right Analog Stick quick actions (2nd Joystick / Space / Return / Esc / F1)
 - Advanced Autofire with configurable speeds (Slow, Medium, Turbo) and Trigger modes (Hold Fire Button / Continuous)
-- Vita shaders and aspect-ratio scaling (4:3, 5:4, 16:9)
+- Zero-lag Vita display shaders (`Point (Crisp)`, `Bilinear (Smooth)`, `Sharp Bilinear`, `CRT Scanlines (50%)`, `CRT Aperture Grille`, `LCD3x Handheld`, `Scale2x Smooth`) and aspect-ratio scaling (4:3, 5:4, 16:9)
+- Crisp SDF-rendered PlayStation button glyphs (`Cross`, `Circle`, `Square`, `Triangle`, `L`/`R`, `START`/`SELECT`, `D-Pad`, `Analog`) across all menus and overlays
 - **Auto Display & Auto Center**: Dynamic hardware DIW and copper tracking enabled by default, eliminating manual offset adjustments and black borders with perfect on-screen centering
 - Centered 320x286 Full Frame PAL display mode with complete overscan coverage (Project-X HUD, score and power bars visible simultaneously)
 - Unified high-contrast UI highlighting across Floppy (DF0-DF3) and Hard Disk (HDF1-HDF4) slots
@@ -38,14 +39,16 @@ uae4all2hd.vpk
 - Fixed START button handling: toggles the virtual keyboard (VKBD) in non-CD32 games without triggering CD32 Play/Pause
 - Streamlined on-screen indicators: removed redundant top-right activity boxes so only the native UAE status bar renders when enabled
 - Vita menu with game library, floppy, hard disk, WHDLoad, presets, hardware, CD32, display, controls, savestates and system tabs (short labels: Lib, Floppy, HDD, WHD, Preset, HW, CD32, Video, Pad, Save, Sys)
-- Game Library tab with recursive scan of the configured folders, cached index, automatic stale check and per-type filtering (All, Favourites, Floppy, WHDLoad, Hard Disk, CD32)
+- Multi-partition storage browser supporting `ux0:`, `uma0:`, `ur0:`, `imc0:` and `xmc0:` (cycle partitions with `SELECT`) across floppies, HDFs, LHA archives, configs, savestates and Kickstart ROMs
+- Game Library tab with recursive scan of configured folders, cached index, automatic stale check, `RECENT` play history filter, OSK text search, Boxart Cover Downloader (`CIRCLE`), and per-type filtering (All, Favourites, Recent, Floppy, WHDLoad, Hard Disk, CD32, LHA)
 - One-press game launch from the Library for ADF/IPF, HDF, WHDLoad, LHA and CD32 images, plus TRIANGLE favourites shared with the WHDLoad tab
 - Custom library folders through `ux0:/data/uae4all/library_roots.txt` (one per line; only these folders are scanned, an empty file disables the scan)
 - Library scan can be cancelled with TRIANGLE and auto-scan disabled from `System -> Library Auto-Scan on Startup`
-- Per-game controller remap: save, load and delete a remap for the active game from the Controls tab (`remap_<game>.cfg`)
+- Per-game controller remap: save, load, auto-load on launch and delete a remap for the active game from the Controls tab (`remap_<game>.cfg`)
 - Dedicated CD32 tab with image insert/eject, multi-disc select, one-press CD32 preset, NVRAM reset and CD32 pad remap (Blue, Red, Yellow, Green, Forward, Reverse, Play onto Vita buttons)
 - Animated Boing Ball startup splash with real initialization stages and progress bar
-- About screen with version 1.14 and automatic scrolling credits
+- Redesigned Kickstart ROM Missing BIOS alert window featuring a DIP-40 microchip icon, color-coded hardware model cards, target path indicator and direct `Browse ROM...` selector
+- About screen with version 1.15, automatic scrolling credits, and built-in GitHub release update checker (`theheroGAC/UAE4ALL2-HD-VITA`) with automatic startup notification badge (`NEW vX.YY`), scrollable release notes modal and VPK downloader to `ux0:/pkgs/` (`System -> Check for Updates`)
 - Dedicated LHA filter in the Game Library tab with automatic extraction and launch
 - Enhanced IPF floppy compatibility with variable-density decoding and weak bit handling (CapsLib)
 - In-game menu seamless RESUME: changing display, control or audio settings resumes without restarting
@@ -55,9 +58,10 @@ uae4all2hd.vpk
 - CD32 Akiko CD controller with native CHD (Compressed Hunks of Data), ISO, raw BIN, multi-track CUE images and M3U playlists for multi-disc games
 - CD32 in-game status bar with active blue "CD" read/write activity indicator and timeout
 - CD32 internal 1KB NVRAM (24C08 I2C EEPROM) emulation for native in-game saves (`ux0:/data/uae4all/saves/cd32.nvram`)
-- CD32 Quick Menu and 10-slot Savestates with preview thumbnails
+- 10-slot Savestates with preview thumbnails and cached timestamps (`DD/MM HH:MM`)
 - Custom ROM preset in Presets tab with 68020 AGA and 8MB Fast RAM
-- Quick Menu (L trigger in-game) with resume, save/load state, eject DF0, eject CD32 and screenshot
+- Scrollable 14-item Quick Menu (`L` trigger in-game): Resume, Virtual Keyboard, Turbo Mode, 1-10 Savestate Slot selector, Quick Save/Load, Swap `DF0 <-> DF1`, Switch CD32 Multi-Disc, Joystick Port, live Display Shader/Filter selector, unique timestamped Screenshot (`<game>_YYYYMMDD_HHMMSS.png`), Save Frame as Game Cover, Eject DF0/CD32 and Hard Reboot Amiga
+- Power & hardware optimizations: selectable PS Vita CPU clock profile (`Maximum 444/222 MHz` vs `Balanced 333/166 MHz`), low-battery OSD alert (`<= 15%`), and auto-suspend prevention during FTP transfers, LHA extraction and VPK update downloads
 - Presets saved to memory only: configuration is written only from `System -> Save Game Configuration`
 - FTP file transfer using the VitaSDK `ftpvita` service with 512 KB buffer size and full filesystem access
 - Dedicated FTP screen showing the Vita IP address and port `1337`
@@ -206,24 +210,35 @@ The browser recognizes common Amiga disk formats including ADF, ADZ, DMS, IPF, Z
 ## Controls
 
 - D-Pad / left analog: joystick
+- Right analog stick (when mouse emulation is off): selectable Port 1 Secondary Joystick or quick Amiga keys (`Space`, `Return`, `Esc`, `F1`)
 - Cross: fire 1 (and UI confirm)
-- Circle: fire 2 (and UI back)
+- Circle: fire 2 (and UI back / Library action menu)
 - Square / Triangle: configurable extra buttons
 - Left trigger: Quick Menu (in-game)
-- Touch screen: mouse emulation (one finger = left button, two fingers = right button)
+- Touch screen: calibrated front/rear mouse emulation (one finger = left button, two fingers = right button)
 - START: boot / resume in menu; in-game toggles virtual keyboard (VKBD) in non-CD32 games, or acts as CD32 Play/Pause in CD32 games
 
 ### In-Game Hotkeys
 
 - `R + START + D-Pad Up / Down`: Adjust fine scanline panning (vertical screen offset). When Auto Display is enabled, the viewport is automatically centered and displays an OSD notification (`Auto Display: Centered`).
 - `R + START + D-Pad Left / Right`: Live display resolution switching. In Auto Display mode, this shortcut is safely locked to prevent display corruption, displaying an OSD overlay notification (`Auto Display: Locked`).
-- `L trigger`: Open Quick Menu (savestates, disk swapping, screenshot, resume).
+- `L trigger`: Open 14-item Quick Menu (resume, VKBD, turbo, 1-10 savestate slots, swap DF0/DF1, multi-disc switch, joystick port, live display shader, unique screenshot, cover capture, eject, reboot).
 
-The Controls tab covers joystick port, autofire rate (Slow, Medium, Turbo), autofire trigger mode (Hold Button / Continuous), mouse multiplier, mouse emulation, stylus offset, tap delay, custom control sets (including the Pinball Dreams / Slam Tilt presets), per-game remap save/load/delete and the Floppy/HDF sound volume. The CD32 tab holds the CD32 pad remap.
+The Controls tab covers joystick port, right analog stick action, autofire rate (Slow, Medium, Turbo), autofire trigger mode (Hold Button / Continuous), mouse multiplier, mouse emulation, stylus offset, tap delay, custom control sets (including the Pinball Dreams / Slam Tilt presets), auto-load per-game remap toggle (`Auto-Load Per-Game Remap`), manual remap save/load/delete and the Floppy/HDF sound volume. The CD32 tab holds the CD32 pad remap.
 
 ## Display
 
-The Display tab provides shaders, video preset modes (200 to 286 lines, NTSC/PAL, 5:4 and fullscreen variants), footer size, screen offset, cut left/right, frameskip, background, font, and the virtual keyboard language and style.
+The Display tab provides zero-lag Vita shaders/filters, video preset modes (200 to 286 lines, NTSC/PAL, 5:4 and fullscreen variants), status bar mode, screen offset, cut left/right, frameskip, background, font, and the virtual keyboard language and style.
+
+### Display Shaders / Filters
+
+- **Point (Crisp)**: pure hardware nearest-neighbor pixel output with `Bilinear` disabled.
+- **Bilinear (Smooth)**: hardware GPU bilinear filtering for smooth edges.
+- **Sharp Bilinear**: ARM NEON `2x` integer pre-upscale combined with hardware bilinear edge smoothing to preserve crisp pixel interiors without shimmer.
+- **CRT Scanlines (50%)**: native `1:1` Vita screen rendering with sharp alternating scanlines (`100%` / `25%`) and zero GXM moiré or blur.
+- **CRT Aperture Grille**: native `1:1` RGB Trinitron phosphor triad columns combined with `50%` horizontal scanlines across both Lo-Res and Hi-Res screens.
+- **LCD3x Handheld**: native `1:1` `3x3` handheld LCD matrix cell grid across the viewport.
+- **Scale2x Smooth**: sharp EPX/AdvMAME `2x` edge smoothing in Lo-Res and edge-aware vertical smoothing in Hi-Res with hardware bilinear disabled.
 
 ### Auto Display & Auto Center
 
@@ -249,17 +264,21 @@ The packaged copies are `psp2data/data/sounds/floppy_drive.ogg` and `psp2data/da
 
 ## System tab
 
-- **Save Game Configuration**: writes `ux0:/data/uae4all/conf/uaeconfig.conf` (or a per-game config derived from the mounted disk name). This is the only automatic write point in the Vita menu.
+- **Save Game Configuration / Save As / Load**: writes `ux0:/data/uae4all/conf/uaeconfig.conf` (or custom/per-game configs).
 - **Restore Default Settings**: resets CPU, chipset, memory, Kickstart, floppies, HDFs, CD, display, audio and controls to factory defaults in memory (does not write any file).
+- **Auto-save on Exit / Library Auto-Scan on Startup**: toggle automatic exit save states and startup library scanning.
 - **Reboot Amiga Emulation**: hard resets the Amiga with the current settings.
-- **Take Screenshot**: captures the next emulated frame as a PNG.
-- **About**: version 1.14 with scrolling credits.
+- **Take Screenshot**: captures the next emulated frame as a unique timestamped PNG (`ux0:/data/uae4all/screenshots/<game>_YYYYMMDD_HHMMSS.png`) with Auto Display cropping and an OSD confirmation toast.
+- **FTP File Transfer**: opens the anonymous FTP server on port `1337` with sleep prevention active.
+- **About UAE4All2 HD v1.15**: version 1.15 with scrolling credits.
+- **PS Vita CPU Clock Profile**: toggle between `Maximum (444 / 222 MHz)` and `Balanced (333 / 166 MHz)` power-saving clocks.
+- **Check for Updates**: connects over HTTPS (`libcurl` + OpenSSL + `app0:/data/cacert.pem`) to `github.com/theheroGAC/UAE4ALL2-HD-VITA/releases/latest`, displays scrollable release notes when a newer release exists, and downloads the updated `.vpk` to `ux0:/pkgs/`. On startup, a non-blocking background check displays a `NEW vX.YY` badge in the header when an update is available.
 - **Startup**: displays `Loading UAE4ALL2 HD...` before the main interface is opened.
 - **Release notes**: see [`CHANGELOG.md`](CHANGELOG.md).
 
 ## Building for Vita
 
-Install VitaSDK and its SDL, SDL_image, zlib, libarchive, PNG and JPEG development packages. The included Vita2D and shader libraries are linked by CMake.
+Install VitaSDK and its `SDL`, `SDL_image`, `SDL_ttf`, `freetype`, `harfbuzz`, `libogg`/`libvorbis`, `zlib`, `libarchive`, `libpng`, `libjpeg`, `libwebp`, `libcurl`, `openssl`, and `ftpvita` development packages. The included Vita2D and shader libraries are linked by CMake, and `psp2data/data/cacert.pem` is bundled into `app0:/data/cacert.pem`.
 
 ```bash
 export VITASDK=/usr/local/vitasdk
@@ -269,9 +288,9 @@ cmake .. -DBUILD_PSP2=ON -DCMAKE_BUILD_TYPE=Release
 ninja uae4all2.vpk
 ```
 
-The build output is `uae4all2hd.vpk`. The Vita package uses Title ID `UAE4ALLHD` and application version `01.14`, so it installs separately from the legacy UAE4ALL2.
+The build output is `uae4all2hd.vpk`. The Vita package uses Title ID `UAE4ALLHD` and application version `01.15`, so it installs separately from the legacy UAE4ALL2.
 
-The FTP implementation links the VitaSDK `ftpvita` library, matching the service integration used by VitaArchive. Ensure the VitaSDK installation includes the `ftpvita` development library before building.
+Ensure the VitaSDK toolchain includes `ftpvita`, `curl`, `ssl`, and `crypto` libraries before building.
 
 The optional CD-ROM backend test target is enabled in a native build with:
 

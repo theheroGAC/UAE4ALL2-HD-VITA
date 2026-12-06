@@ -74,6 +74,12 @@ bool slow_mouse = false;
 bool fast_mouse = false;
 #endif
 
+#include "keyboard.h"
+#include "keybuf.h"
+#ifdef __PSP2__
+extern int mainMenu_rightStickAction;
+extern int uae4all_keystate[256];
+#endif
 extern char launchDir[300];
 bool switch_autofire=false;
 int delay=0;
@@ -850,6 +856,40 @@ void read_joystick(int nr, unsigned int *dir, int *button)
 				*button |= (0x01 << 1);
 		}
 #endif //__PSP2__
+#ifdef __PSP2__
+		if (!mainMenu_mouseEmulation && mainMenu_rightStickAction != 0
+#ifdef USE_UAE4ALL_VKBD
+			&& !vkbd_mode
+#endif
+		) {
+			int thresh = (mainMenu_deadZone > 4000 ? mainMenu_deadZone : 4000) + 6000;
+			if (mainMenu_rightStickAction == 1) {
+				int target_nr = (mainMenu_joyPort == 2) ? 0 : 1;
+				if (nr == target_nr) {
+					if (rAnalogX < -thresh) left = 1;
+					if (rAnalogX > thresh) right = 1;
+					if (rAnalogY < -thresh) top = 1;
+					if (rAnalogY > thresh) bot = 1;
+				}
+			} else if (mainMenu_rightStickAction == 2 && nr == 1) {
+				static int s_rs_key_prev[4] = { 0, 0, 0, 0 };
+				static const int s_rs_codes[4] = { AK_SPC, AK_RET, AK_ESC, AK_F1 };
+				int cur[4];
+				cur[0] = (rAnalogY < -thresh) ? 1 : 0;
+				cur[1] = (rAnalogY > thresh) ? 1 : 0;
+				cur[2] = (rAnalogX < -thresh) ? 1 : 0;
+				cur[3] = (rAnalogX > thresh) ? 1 : 0;
+				for (int k = 0; k < 4; k++) {
+					if (cur[k] != s_rs_key_prev[k]) {
+						int kc = s_rs_codes[k];
+						uae4all_keystate[kc] = cur[k];
+						record_key((kc << 1) | (cur[k] ? 0 : 1));
+						s_rs_key_prev[k] = cur[k];
+					}
+				}
+			}
+		}
+#endif
 		// normal joystick movement
 		// make sure it is impossible to press left + right etc
 		if (nr == 0 || nr == 1)

@@ -52,8 +52,99 @@
 #define SDL_PollEvent PSP2_PollEvent
 #endif
 
-#ifdef __PSP2__ // NOT __SWITCH__
+#ifdef __PSP2__
 #include "psp2/psp2_touch.h"
+#include "psp2/vita_filters.h"
+#include "cdrom.h"
+#include <psp2/rtc.h>
+#include <psp2/power.h>
+#include <psp2/io/stat.h>
+
+extern char uae4all_image_file0[256];
+extern char uae4all_hard_file0[256];
+extern char uae4all_hard_dir[256];
+extern int mainMenu_bootHD;
+volatile int vita_cover_shot_request = 0;
+
+static void vita_active_game_title(char *out, size_t out_size)
+{
+	const char *raw = "";
+	if (mainMenu_whdload_game[0] != '\0')
+		raw = mainMenu_whdload_game;
+	else if (is_cd32_mode() && current_cd_image[0] != '\0')
+		raw = current_cd_image;
+	else if (uae4all_image_file0[0] != '\0')
+		raw = uae4all_image_file0;
+	else if (mainMenu_bootHD == 2 && uae4all_hard_file0[0] != '\0')
+		raw = uae4all_hard_file0;
+	else if (mainMenu_bootHD == 1 && uae4all_hard_dir[0] != '\0')
+		raw = uae4all_hard_dir;
+	else if (current_cd_image[0] != '\0')
+		raw = current_cd_image;
+
+	const char *base = strrchr(raw, '/');
+	if (base)
+		base++;
+	else {
+		base = strrchr(raw, '\\');
+		base = base ? base + 1 : raw;
+	}
+	if (!base || base[0] == '\0')
+		base = "uae4all";
+
+	strncpy(out, base, out_size - 1);
+	out[out_size - 1] = '\0';
+	char *dot = strrchr(out, '.');
+	if (dot && dot != out)
+		*dot = '\0';
+	for (size_t i = 0; out[i] != '\0'; i++) {
+		char c = out[i];
+		if (c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|')
+			out[i] = '_';
+	}
+	if (out[0] == '\0')
+		snprintf(out, out_size, "uae4all");
+}
+
+static void vita_build_screenshot_path(char *out, size_t out_size, char *out_name, size_t name_size)
+{
+	char game[96];
+	vita_active_game_title(game, sizeof(game));
+	SceDateTime dt;
+	sceRtcGetCurrentClockLocalTime(&dt);
+	snprintf(out_name, name_size, "%s_%04d%02d%02d_%02d%02d%02d.png",
+		game, dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second);
+	snprintf(out, out_size, "ux0:/data/uae4all/screenshots/%s", out_name);
+	SceIoStat st;
+	if (sceIoGetstat(out, &st) >= 0) {
+		for (int seq = 1; seq < 100; seq++) {
+			snprintf(out_name, name_size, "%s_%04d%02d%02d_%02d%02d%02d_%02d.png",
+				game, dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second, seq);
+			snprintf(out, out_size, "ux0:/data/uae4all/screenshots/%s", out_name);
+			if (sceIoGetstat(out, &st) < 0)
+				break;
+		}
+	}
+}
+
+static void vita_check_low_battery_osd(void)
+{
+	static int s_bat_tick = 0;
+	static int s_low_bat_warned = 0;
+	if (++s_bat_tick < 250)
+		return;
+	s_bat_tick = 0;
+	int pct = scePowerGetBatteryLifePercent();
+	int charging = scePowerIsBatteryCharging();
+	if (charging == 1 || pct > 20) {
+		s_low_bat_warned = 0;
+	} else if (pct >= 0 && pct <= 15 && !s_low_bat_warned) {
+		char msg[64];
+		snprintf(msg, sizeof(msg), "LOW BATTERY (%d%%) - Connect charger", pct);
+		gui_set_message(msg, 180);
+		s_low_bat_warned = 1;
+	}
+}
 #endif
 
 #ifdef __SWITCH__
@@ -146,35 +237,55 @@ void flush_block ()
 #endif
 	if (show_inputmode)
 		inputmode_redraw();	
+#if defined(__PSP2__)
 	if (drawfinished)
 	{
 		drawfinished=0;
+		if (vita_filters_is_active()) {
+			SDL_UnlockSurface(prSDLScreen);
+			vita_filters_present();
+			SDL_LockSurface(prSDLScreen);
+		}
 		if (savestate_state == STATE_DOSAVE)
 		{
-#if defined(__PSP2__)
 			SDL_UnlockSurface(prSDLScreen);
 			CreateScreenshot(SCREENSHOT);
 			SDL_LockSurface(prSDLScreen);
-#else
-			CreateScreenshot(SCREENSHOT);
-#endif
 		}
-#if defined(__PSP2__)
 		if (vita_screenshot_request) {
 			char screenshot_path[256];
-			static unsigned int screenshot_number;
+			char screenshot_name[128];
+			char msg[160];
 			mkdir("ux0:/data/uae4all", 0777);
 			mkdir("ux0:/data/uae4all/screenshots", 0777);
 			SDL_UnlockSurface(prSDLScreen);
 			CreateScreenshot(SCREENSHOT);
 			SDL_LockSurface(prSDLScreen);
-			screenshot_number++;
-			snprintf(screenshot_path, sizeof(screenshot_path), "ux0:/data/uae4all/screenshots/shot_%u.png", screenshot_number);
-			save_thumb(SCREENSHOT, screenshot_path);
+			vita_build_screenshot_path(screenshot_path, sizeof(screenshot_path), screenshot_name, sizeof(screenshot_name));
+			if (save_thumb(SCREENSHOT, screenshot_path))
+				snprintf(msg, sizeof(msg), "Screenshot: %s", screenshot_name);
+			else
+				snprintf(msg, sizeof(msg), "Screenshot failed");
+			gui_set_message(msg, 90);
 			vita_screenshot_request = 0;
 		}
-#endif
-#if defined(__PSP2__)
+		if (vita_cover_shot_request) {
+			char game[96];
+			char cover_path[256];
+			vita_active_game_title(game, sizeof(game));
+			mkdir("ux0:/data/uae4all", 0777);
+			mkdir("ux0:/data/uae4all/covers", 0777);
+			snprintf(cover_path, sizeof(cover_path), "ux0:/data/uae4all/covers/%s.png", game);
+			SDL_UnlockSurface(prSDLScreen);
+			CreateScreenshot(SCREENSHOT);
+			SDL_LockSurface(prSDLScreen);
+			if (save_thumb(SCREENSHOT, cover_path))
+				gui_set_message("Cover art saved!", 90);
+			else
+				gui_set_message("Cover save failed", 90);
+			vita_cover_shot_request = 0;
+		}
+		vita_check_low_battery_osd();
 		extern int vita_fast_forward;
 		static int s_vita_ff_cnt = 0;
 		s_vita_ff_cnt++;
@@ -187,18 +298,11 @@ void flush_block ()
 			last_synctime = read_processor_time();
 			next_synctime = last_synctime + time_per_frame;
 		} else
-#endif
 		{
 			unsigned long start = read_processor_time();
 			if(start < next_synctime && next_synctime - start > time_per_frame - 1000)
-#if defined(__PSP2__)
 				SDL_Delay(((next_synctime - start) - 1000) / 1000);
-#else
-				usleep((next_synctime - start) - 1000);
-#endif
-#if defined(__PSP2__)
 			vita_apply_auto_display_scaling();
-#endif
 			OSD_Render(prSDLScreen);
 			SDL_Flip(prSDLScreen);
 			last_synctime = read_processor_time();
@@ -214,6 +318,34 @@ void flush_block ()
 				next_synctime = next_synctime + time_per_frame * (1 + prefs_gfx_framerate);
 		}
 	}
+#else
+	if (drawfinished)
+	{
+		drawfinished=0;
+		if (savestate_state == STATE_DOSAVE)
+		{
+			CreateScreenshot(SCREENSHOT);
+		}
+		{
+			unsigned long start = read_processor_time();
+			if(start < next_synctime && next_synctime - start > time_per_frame - 1000)
+				usleep((next_synctime - start) - 1000);
+			OSD_Render(prSDLScreen);
+			SDL_Flip(prSDLScreen);
+			last_synctime = read_processor_time();
+
+			if(last_synctime - next_synctime > time_per_frame - 1000)
+				adjust_idletime(0);
+			else
+				adjust_idletime(next_synctime - start);
+
+			if(last_synctime - next_synctime > time_per_frame - 5000)
+				next_synctime = last_synctime + time_per_frame * (1 + prefs_gfx_framerate);
+			else
+				next_synctime = next_synctime + time_per_frame * (1 + prefs_gfx_framerate);
+		}
+	}
+#endif
 #if defined(__SWITCH__)
 	SDL_LockSurface (prSDLScreen);
 #endif

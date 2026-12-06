@@ -31,6 +31,10 @@
 #include "disk.h"
 #include "disk_sound.h"
 #include "savestate.h"
+#ifdef __PSP2__
+#include "psp2/vita_filters.h"
+extern void vita_apply_cpu_clock(void);
+#endif
 #include <SDL.h>
 
 #define VIDEO_FLAGS_INIT SDL_SWSURFACE|SDL_FULLSCREEN
@@ -328,10 +332,7 @@ int gui_init (void)
 	write_log("[VITA] gui_init: kickstart done\n");
 
 	sceShellUtilLock(SCE_SHELL_UTIL_LOCK_TYPE_PS_BTN);
-	scePowerSetArmClockFrequency(444);
-	scePowerSetBusClockFrequency(222);
-	scePowerSetGpuClockFrequency(222);
-	scePowerSetGpuXbarClockFrequency(166);
+	vita_apply_cpu_clock();
 	write_log("[VITA] gui_init: clocks done\n");
 
 	write_log("[VITA] gui_init: launching vita menu\n");
@@ -371,13 +372,8 @@ int gui_init (void)
 		write_log("[VITA] gui_init: kickstart done\n");
 
 #if defined(__PSP2__) // NOT __SWITCH__
-		//Lock PS Button to prevent file corruption
 		sceShellUtilLock(SCE_SHELL_UTIL_LOCK_TYPE_PS_BTN);
-		//Set Vita CPU Clock Frequency to 444MHz for maximum performance (IPF & Akiko C2P)
-		scePowerSetArmClockFrequency(444);
-		scePowerSetBusClockFrequency(222);
-		scePowerSetGpuClockFrequency(222);
-		scePowerSetGpuXbarClockFrequency(166);
+		vita_apply_cpu_clock();
 		write_log("[VITA] gui_init: clocks done\n");
 #endif
 
@@ -576,6 +572,14 @@ static void goMenu(void)
 	lockscr();
 	memset((char *) prSDLScreen->pixels, 0, prSDLScreen->h*prSDLScreen->pitch);
 	unlockscr();
+#ifdef __PSP2__
+	if (vita_filters_is_active()) {
+		SDL_Surface *emu_s = vita_filters_get_emu_surface();
+		if (emu_s)
+			SDL_FillRect(emu_s, NULL, 0);
+		vita_filters_reset_clear();
+	}
+#endif
 }
 
 int customKey;

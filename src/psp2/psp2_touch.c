@@ -60,8 +60,8 @@ void psp2InitTouch(void) {
 	sceTouchEnableTouchForce(SCE_TOUCH_PORT_FRONT);
 	sceTouchEnableTouchForce(SCE_TOUCH_PORT_BACK);
 
-	SceTouchPanelInfo panelinfo[SCE_TOUCH_PORT_MAX_NUM];
-	for(int port = 0; port < SCE_TOUCH_PORT_MAX_NUM; port++) {
+	int port = 0;
+	for(port = 0; port < SCE_TOUCH_PORT_MAX_NUM; port++) {
 		sceTouchGetPanelInfo(port, &panelinfo[port]);
 		aAWidth[port] = (float)(panelinfo[port].maxAaX - panelinfo[port].minAaX);
 		aAHeight[port] = (float)(panelinfo[port].maxAaY - panelinfo[port].minAaY);

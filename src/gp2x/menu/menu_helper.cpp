@@ -239,9 +239,18 @@ void update_onscreen() {
 #endif
 
 #if defined(__PSP2__)
-static const int vita_shader_order[] = {0, 1};
-static const char *vita_shader_labels[] = {"Point (Crisp)",
-                                           "Bilinear (Smooth)"};
+#include "vita_filters.h"
+#include <psp2/power.h>
+static const int vita_shader_order[] = {0, 1, 2, 3, 4, 5, 6};
+static const char *vita_shader_labels[] = {
+    "Point (Crisp)",
+    "Bilinear (Smooth)",
+    "Sharp Bilinear",
+    "CRT Scanlines (50%)",
+    "CRT Aperture Grille",
+    "LCD3x Handheld",
+    "Scale2x Smooth"
+};
 #define VITA_SHADER_COUNT                                                      \
   ((int)(sizeof(vita_shader_order) / sizeof(vita_shader_order[0])))
 
@@ -299,14 +308,15 @@ static void auto_display_supported_mode(int *w, int *h) {
 }
 #endif
 
-void vita_get_display_geometry(int *x, int *y, float *sw, float *sh) {
+void vita_get_emu_display_geometry(int *x, int *y, float *sw, float *sh) {
   if (displayAutoMode) {
     struct AutoDisplayRect rect = autoDisplayRect;
     float fx, fy, fsw, fsh;
+    SDL_Surface *emu_surf = vita_filters_get_emu_surface();
     int surface_w =
-        prSDLScreen != NULL ? prSDLScreen->w : AUTO_DISPLAY_SURFACE_WIDTH;
+        emu_surf != NULL ? emu_surf->w : AUTO_DISPLAY_SURFACE_WIDTH;
     int surface_h =
-        prSDLScreen != NULL ? prSDLScreen->h : AUTO_DISPLAY_SURFACE_HEIGHT;
+        emu_surf != NULL ? emu_surf->h : AUTO_DISPLAY_SURFACE_HEIGHT;
     if (!rect.valid)
       auto_display_window(diwfirstword, diwlastword, plffirstline, plflastline,
                           minfirstline, maxvpos, max_diwlastword,
@@ -373,28 +383,82 @@ void vita_get_display_geometry(int *x, int *y, float *sw, float *sh) {
     *sh = out_sh;
 }
 
+void vita_get_display_geometry(int *x, int *y, float *sw, float *sh) {
+  if (vita_filters_is_active()) {
+    if (displayAutoMode) {
+      struct AutoDisplayRect rect = autoDisplayRect;
+      SDL_Surface *emu_surf = vita_filters_get_emu_surface();
+      int surface_w = emu_surf != NULL ? emu_surf->w : AUTO_DISPLAY_SURFACE_WIDTH;
+      int surface_h = emu_surf != NULL ? emu_surf->h : AUTO_DISPLAY_SURFACE_HEIGHT;
+      if (!rect.valid)
+        auto_display_window(diwfirstword, diwlastword, plffirstline, plflastline,
+                            minfirstline, maxvpos, max_diwlastword,
+                            AUTO_DISPLAY_SURFACE_HEIGHT, mainMenu_displayHires,
+                            &rect);
+      auto_display_fit_surface(&rect, surface_w, surface_h, max_diwlastword);
+      float scale_x = 960.0f / (float)(rect.width > 0 ? rect.width : 1);
+      float scale_y = 544.0f / (float)(rect.height > 0 ? rect.height : 1);
+      float scale = scale_x < scale_y ? scale_x : scale_y;
+      float dw = (float)rect.width * scale;
+      float dh = (float)rect.height * scale;
+      int ow = 0, oh = 0;
+      vita_filters_get_output_size_for_rect(rect.width, rect.height, rect.hires, &ow, &oh);
+      if (ow < 1) ow = 1;
+      if (oh < 1) oh = 1;
+      if (mainMenu_shader >= 3 && mainMenu_shader <= 5) {
+        if (x) *x = (960 - ow) / 2;
+        if (y) *y = (544 - oh) / 2;
+        if (sw) *sw = (float)prSDLScreen->w;
+        if (sh) *sh = (float)prSDLScreen->h;
+        return;
+      }
+      if (x) *x = (int)((960.0f - dw) * 0.5f);
+      if (y) *y = (int)((544.0f - dh) * 0.5f);
+      if (sw) *sw = (float)prSDLScreen->w * (dw / (float)ow);
+      if (sh) *sh = (float)prSDLScreen->h * (dh / (float)oh);
+      return;
+    }
+  }
+  vita_get_emu_display_geometry(x, y, sw, sh);
+}
+
+static int s_auto_scale_enabled = 0;
+static int s_auto_scale_x = 0;
+static int s_auto_scale_y = 0;
+static int s_auto_scale_w = 0;
+static int s_auto_scale_h = 0;
+static int s_auto_scale_shader = -1;
+static float s_auto_scale_sw = 0.0f;
+static float s_auto_scale_sh = 0.0f;
+
+void vita_reset_auto_display_scaling(void) {
+  s_auto_scale_enabled = 0;
+}
+
 void vita_apply_auto_display_scaling(void) {
-  static int last_enabled = 0;
-  static int last_x = 0, last_y = 0;
-  static float last_sw = 0.0f, last_sh = 0.0f;
   int x, y;
   float sw, sh;
 
   if (!displayAutoMode || prSDLScreen == NULL) {
-    last_enabled = 0;
+    s_auto_scale_enabled = 0;
     return;
   }
 
   vita_get_display_geometry(&x, &y, &sw, &sh);
-  if (last_enabled && x == last_x && y == last_y && sw == last_sw &&
-      sh == last_sh)
+  if (s_auto_scale_enabled && x == s_auto_scale_x && y == s_auto_scale_y &&
+      sw == s_auto_scale_sw && sh == s_auto_scale_sh &&
+      prSDLScreen->w == s_auto_scale_w && prSDLScreen->h == s_auto_scale_h &&
+      mainMenu_shader == s_auto_scale_shader)
     return;
 
-  last_enabled = 1;
-  last_x = x;
-  last_y = y;
-  last_sw = sw;
-  last_sh = sh;
+  s_auto_scale_enabled = 1;
+  s_auto_scale_x = x;
+  s_auto_scale_y = y;
+  s_auto_scale_w = prSDLScreen->w;
+  s_auto_scale_h = prSDLScreen->h;
+  s_auto_scale_shader = mainMenu_shader;
+  s_auto_scale_sw = sw;
+  s_auto_scale_sh = sh;
   SDL_SetVideoModeScaling(x, y, sw, sh);
 }
 #endif
@@ -434,20 +498,47 @@ void update_display() {
   displaying_menu = 0;
 
 #if defined(__PSP2__)
+  int emu_w = surface_w;
+  int emu_h = surface_h;
   if (mainMenu_displayAuto) {
     displayAutoMode = 1;
-    auto_display_supported_mode(&surface_w, &surface_h);
-    visibleAreaWidth = surface_w;
+    auto_display_supported_mode(&emu_w, &emu_h);
+    visibleAreaWidth = emu_w;
     mainMenu_displayedLines = AUTO_DISPLAY_SURFACE_HEIGHT;
-    if (surface_h < mainMenu_displayedLines)
-      mainMenu_displayedLines = surface_h;
+    if (emu_h < mainMenu_displayedLines)
+      mainMenu_displayedLines = emu_h;
     reset_auto_display();
   } else {
     if (displayAutoMode)
       SetPresetMode(presetModeId);
     displayAutoMode = 0;
-    surface_w = visibleAreaWidth;
-    surface_h = mainMenu_displayedLines;
+    emu_w = visibleAreaWidth;
+    emu_h = mainMenu_displayedLines;
+  }
+
+  bool is_native_grid = (mainMenu_shader >= 3 && mainMenu_shader <= 5);
+  bool use_soft_filter = (mainMenu_shader >= 2 && mainMenu_shader <= 6);
+  if (use_soft_filter) {
+    if (displayAutoMode) {
+      emu_h = AUTO_DISPLAY_SURFACE_HEIGHT;
+      surface_w = emu_w;
+      surface_h = is_native_grid ? 544 : 576;
+    } else if (is_native_grid) {
+      int mx = 0, my = 0;
+      float msw = 0.0f, msh = 0.0f;
+      vita_get_emu_display_geometry(&mx, &my, &msw, &msh);
+      surface_w = (int)(msw + 0.5f);
+      surface_h = (int)(msh + 0.5f);
+      if (surface_w < 1) surface_w = 1;
+      if (surface_h < 1) surface_h = 1;
+    } else {
+      surface_w = (emu_w <= 480) ? (emu_w * 2) : emu_w;
+      surface_h = (emu_h <= 300) ? (emu_h * 2) : emu_h;
+    }
+  } else {
+    vita_filters_release_emu_surface();
+    surface_w = emu_w;
+    surface_h = emu_h;
   }
 
   bool need_new_surface = (prSDLScreen == NULL || prSDLScreen->w != surface_w ||
@@ -484,12 +575,19 @@ void update_display() {
           "[VITA] update_display: software SDL_SetVideoMode returned %p\n",
           (void *)prSDLScreen);
     }
-    if (prSDLScreen == NULL && surface_w != 320) {
+    if (prSDLScreen == NULL && displayAutoMode && use_soft_filter && surface_h != 544) {
+      surface_h = 544;
+      prSDLScreen = SDL_SetVideoMode(surface_w, surface_h, 16, SDL_HWSURFACE | SDL_DOUBLEBUF);
+      if (prSDLScreen == NULL)
+        prSDLScreen = SDL_SetVideoMode(surface_w, surface_h, 16, SDL_SWSURFACE);
+    }
+    if (prSDLScreen == NULL && surface_w != 320 && !use_soft_filter) {
       write_log("[VITA] update_display: resolution unsupported by SDL driver, "
                 "falling back to 320x%d\n",
                 surface_h);
       visibleAreaWidth = 320;
       surface_w = 320;
+      emu_w = 320;
       if (mainMenu_displayedLines > surface_h)
         mainMenu_displayedLines = surface_h;
       mainMenu_displayHires = 0;
@@ -498,11 +596,13 @@ void update_display() {
       if (prSDLScreen == NULL)
         prSDLScreen = SDL_SetVideoMode(320, surface_h, 16, SDL_SWSURFACE);
     }
-    if (prSDLScreen == NULL && surface_h != 240) {
+    if (prSDLScreen == NULL && surface_h != 240 && !use_soft_filter) {
       write_log("[VITA] update_display: lines unsupported, falling back to "
                 "320x240\n");
       surface_w = 320;
       surface_h = 240;
+      emu_w = 320;
+      emu_h = 240;
       visibleAreaWidth = 320;
       if (mainMenu_displayedLines > surface_h)
         mainMenu_displayedLines = surface_h;
@@ -514,8 +614,12 @@ void update_display() {
     }
     if (prSDLScreen == NULL) {
       write_log("[VITA] update_display: fallback to 320x200\n");
+      vita_filters_release_emu_surface();
+      use_soft_filter = false;
       surface_w = 320;
       surface_h = 200;
+      emu_w = 320;
+      emu_h = 200;
       visibleAreaWidth = 320;
       if (mainMenu_displayedLines > surface_h)
         mainMenu_displayedLines = surface_h;
@@ -534,6 +638,10 @@ void update_display() {
     write_log("[VITA] update_display: reusing existing surface (%dx%d)\n",
               prSDLScreen->w, prSDLScreen->h);
   }
+  if (use_soft_filter) {
+    vita_filters_ensure_emu_surface(emu_w, emu_h, prSDLScreen->format);
+    vita_filters_reset_clear();
+  }
 #else
   prSDLScreen =
       SDL_SetVideoMode(surface_w, surface_h, 16, SDL_HWSURFACE | SDL_DOUBLEBUF);
@@ -547,9 +655,10 @@ void update_display() {
   int y;
 
 #if defined(__PSP2__)
+  vita_reset_auto_display_scaling();
   vita_get_display_geometry(&x, &y, &sw, &sh);
   SDL_SetVideoModeScaling(x, y, sw, sh);
-  SDL_SetVideoModeBilinear(mainMenu_shader == 1 ? 1 : 0);
+  SDL_SetVideoModeBilinear((mainMenu_shader == 1 || mainMenu_shader == 2) ? 1 : 0);
   SDL_VITA_SetScreenTextureShader(-1, 0, NULL);
 #else
   // is a shader active?
@@ -633,8 +742,24 @@ void update_display() {
 
 static bool cpuSpeedChanged = false;
 
+void vita_apply_cpu_clock(void) {
+  if (mainMenu_vitaCpuProfile == 1) {
+    scePowerSetArmClockFrequency(333);
+    scePowerSetGpuClockFrequency(166);
+    scePowerSetBusClockFrequency(166);
+    scePowerSetGpuXbarClockFrequency(111);
+  } else {
+    scePowerSetArmClockFrequency(444);
+    scePowerSetGpuClockFrequency(222);
+    scePowerSetBusClockFrequency(222);
+    scePowerSetGpuXbarClockFrequency(222);
+  }
+}
+
 void setCpuSpeed() {
-#if !defined(__PSP2__) && !defined(__SWITCH__)
+#if defined(__PSP2__)
+  vita_apply_cpu_clock();
+#elif !defined(__SWITCH__)
   char speedCmd[128];
 
   if (mainMenu_cpuSpeed != lastCpuSpeed) {

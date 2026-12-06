@@ -12,8 +12,10 @@
 #include "auto_display.h"
 #if defined(__PSP2__)
 #include "menu_config.h"
+#include "psp2/vita_filters.h"
 extern struct AutoDisplayRect autoDisplayRect;
 extern int mainMenu_displayAuto;
+extern void vita_get_emu_display_geometry(int *x, int *y, float *sw, float *sh);
 #endif
 
 #define MIN(a,b) ((a) < (b) ? (a) : (b))
@@ -676,13 +678,18 @@ int vkbd_init(void)
 	{
 		vkbd_sticky_key[i].stuck=false;
 	}
-	vkbd_x=(prSDLScreen->w-ksur->w)/2;
+#ifdef __PSP2__
+	SDL_Surface *vkbd_target = vita_filters_get_emu_surface();
+#else
+	SDL_Surface *vkbd_target = prSDLScreen;
+#endif
+	vkbd_x=(vkbd_target->w-ksur->w)/2;
 	if (mainMenu_vkbdPosition == 1)
 		vkbd_y = 0;
 	else if (mainMenu_vkbdPosition == 2)
-		vkbd_y = (prSDLScreen->h - ksur->h) / 2;
+		vkbd_y = (vkbd_target->h - ksur->h) / 2;
 	else
-		vkbd_y = prSDLScreen->h - ksur->h;
+		vkbd_y = vkbd_target->h - ksur->h;
 	vkbd_mode=0;
 	vkbd_move=0;
 	vkbd_last_press_time=0;
@@ -758,8 +765,13 @@ void vkbd_redraw(void)
 		}
 	}
 
-	int visible_w = prSDLScreen->w;
-	int visible_h = prSDLScreen->h;
+#ifdef __PSP2__
+	SDL_Surface *vkbd_target = vita_filters_get_emu_surface();
+#else
+	SDL_Surface *vkbd_target = prSDLScreen;
+#endif
+	int visible_w = vkbd_target->w;
+	int visible_h = vkbd_target->h;
 #if defined(__PSP2__)
 	if (mainMenu_displayAuto && autoDisplayRect.valid && autoDisplayRect.height > 0) {
 		visible_h = autoDisplayRect.height;
@@ -773,27 +785,26 @@ void vkbd_redraw(void)
 	else if (mainMenu_vkbdPosition == 2)
 		vkbd_y = (visible_h - myCanvas->h) / 2;
 	else {
-		// default / bottom
 		if (vkbd_y > visible_h - myCanvas->h || vkbd_y <= 0)
 			vkbd_y = visible_h - myCanvas->h;
 	}
 	if (vkbd_y < 0)
 		vkbd_y = 0;
-	if (vkbd_y > prSDLScreen->h - myCanvas->h)
-		vkbd_y = prSDLScreen->h - myCanvas->h;
+	if (vkbd_y > vkbd_target->h - myCanvas->h)
+		vkbd_y = vkbd_target->h - myCanvas->h;
 
 	vkbd_x = (visible_w - myCanvas->w) / 2;
 	if (vkbd_x < 0)
 		vkbd_x = 0;
-	if (vkbd_x > prSDLScreen->w - myCanvas->w)
-		vkbd_x = prSDLScreen->w - myCanvas->w;
+	if (vkbd_x > vkbd_target->w - myCanvas->w)
+		vkbd_x = vkbd_target->w - myCanvas->w;
 
 	r.x=vkbd_x;	
 	r.y=vkbd_y;	
 	r.w=myCanvas->w;
 	r.h=myCanvas->h;
 
-	SDL_BlitSurface(myCanvas,NULL,prSDLScreen,&r);
+	SDL_BlitSurface(myCanvas,NULL,vkbd_target,&r);
 }
 
 void vkbd_transparency_up(void)
@@ -871,16 +882,19 @@ void vkbd_displace_up(void)
 
 void vkbd_displace_down(void)
 {
-	int visible_h = prSDLScreen ? prSDLScreen->h : mainMenu_displayedLines;
-#if defined(__PSP2__)
+#ifdef __PSP2__
+	SDL_Surface *vkbd_target = vita_filters_get_emu_surface();
+	int visible_h = vkbd_target ? vkbd_target->h : mainMenu_displayedLines;
 	if (mainMenu_displayAuto && autoDisplayRect.valid && autoDisplayRect.height > 0)
 		visible_h = autoDisplayRect.height;
+#else
+	int visible_h = prSDLScreen ? prSDLScreen->h : mainMenu_displayedLines;
 #endif
 	if (vkbd_y < visible_h - ksur->h - 3)
 		vkbd_y += 4;
 	else
 		vkbd_y = visible_h - ksur->h;
-}		
+}
 
 int vkbd_touch_xy_to_actual(float touch_x, float touch_y)
 {
@@ -893,7 +907,8 @@ int vkbd_touch_xy_to_actual(float touch_x, float touch_y)
 #ifdef __PSP2__
 	int display_width = 960;
 	int display_height = 544;
-	vita_get_display_geometry(&x_offset, &y_offset, &scaled_width, &scaled_height);
+	vita_get_emu_display_geometry(&x_offset, &y_offset, &scaled_width, &scaled_height);
+	SDL_Surface *vkbd_target = vita_filters_get_emu_surface();
 #else
 	int display_width = 1280;
 	int display_height = 720;
@@ -921,8 +936,13 @@ int vkbd_touch_xy_to_actual(float touch_x, float touch_y)
 	x_offset = (display_width - scaled_width) / 2;
 	y_offset = (display_height - scaled_height) / 2;
 #endif
+#ifdef __PSP2__
+	int surface_w = (vkbd_target != NULL) ? vkbd_target->w : visibleAreaWidth;
+	int surface_h = (vkbd_target != NULL) ? vkbd_target->h : mainMenu_displayedLines;
+#else
 	int surface_w = (prSDLScreen != NULL) ? prSDLScreen->w : visibleAreaWidth;
 	int surface_h = (prSDLScreen != NULL) ? prSDLScreen->h : mainMenu_displayedLines;
+#endif
 	x = (((touch_x * display_width) - x_offset) * surface_w) / scaled_width;
 	y = (((touch_y * display_height) - y_offset) * surface_h) / scaled_height;
 	x -= vkbd_x;
@@ -968,7 +988,12 @@ int vkbd_process(void)
 			}
 			r.y=vkbd_y+vkbd_rect[vkbd_actual].rect.y;
 			r.h=vkbd_rect[vkbd_actual].rect.h;
+#ifdef __PSP2__
+			SDL_Surface *vkbd_target = vita_filters_get_emu_surface();
+			SDL_FillRect(vkbd_target,&r,vkbd_color);
+#else
 			SDL_FillRect(prSDLScreen,&r,vkbd_color);
+#endif
 		}
 	}
 

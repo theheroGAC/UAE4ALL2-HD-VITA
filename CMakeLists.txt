@@ -173,6 +173,8 @@ if(BUILD_PSP2)
     src/psp2/hdf_manager.cpp
     src/psp2/whdload_manager.cpp
     src/psp2/library_manager.cpp
+    src/psp2/vita_filters.cpp
+    src/psp2/vita_updater.cpp
     src/psp2/cover_downloader.cpp
     src/psp2/ftp_server.cpp
     src/psp2/psp2-dirent.c
@@ -215,8 +217,8 @@ if(BUILD_PSP2)
           ${CMAKE_SOURCE_DIR}/src/psp2/vita2d_fbo/lib/libvita2d.a
           ${CMAKE_SOURCE_DIR}/src/psp2/vita-shader-collection/lib/libvitashaders.a
           SceSysmodule_stub SceDisplay_stub SceGxm_stub
-          SceCtrl_stub ScePgf_stub ScePower_stub SceCommonDialog_stub
-          SceAudio_stub SceShellSvc_stub SceHid_stub SceTouch_stub png jpeg webp archive pthread z m c
+          SceCtrl_stub ScePgf_stub ScePower_stub SceCommonDialog_stub SceRtc_stub
+          SceAudio_stub SceShellSvc_stub SceHid_stub SceTouch_stub png jpeg webp archive curl ssl crypto pthread z m c
           SceAppUtil_stub SceAppMgr_stub
           SceHttp_stub SceNet_stub SceNetCtl_stub SceSsl_stub ftpvita
   )
@@ -240,7 +242,7 @@ if(BUILD_PSP2)
   add_custom_target(${PROJECT_NAME}.vpk
           DEPENDS ${PROJECT_NAME}.self-self
           COMMAND ${CMAKE_COMMAND} -E echo "[VPK] Generating param.sfo"
-          COMMAND ${VITASDK}/bin/vita-mksfoex -d ATTRIBUTE2=12 -s TITLE_ID=${TITLEID} -s APP_VER=01.14 "UAE4All2 HD" param.sfo
+          COMMAND ${VITASDK}/bin/vita-mksfoex -d ATTRIBUTE2=12 -s TITLE_ID=${TITLEID} -s APP_VER=01.15 "UAE4All2 HD" param.sfo
           COMMAND ${CMAKE_COMMAND} -E echo "[VPK] Packaging uae4all2hd.vpk"
           COMMAND ${VITASDK}/bin/vita-pack-vpk -s param.sfo -b ${PROJECT_NAME}.self -a ${CMAKE_SOURCE_DIR}/psp2data/data=data -a ${CMAKE_SOURCE_DIR}/psp2data/sce_sys=sce_sys uae4all2hd.vpk
   )

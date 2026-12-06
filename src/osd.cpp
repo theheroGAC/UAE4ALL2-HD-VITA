@@ -114,6 +114,9 @@ static const unsigned char s_osd_font_8x8[96][8] = {
 extern int mainMenu_displayAuto;
 extern int auto_display_needs_clear;
 extern struct AutoDisplayRect autoDisplayRect;
+#if defined(__PSP2__)
+#include "psp2/vita_filters.h"
+#endif
 #endif
 
 static SDL_Rect s_dirty_rect[2] = {};
@@ -145,6 +148,14 @@ static void draw_osd_message(SDL_Surface *surface)
     }
 
     int scale = 1;
+#if defined(__PSP2__)
+    if (vita_filters_is_active()) {
+        int ow = 0, oh = 0;
+        vita_filters_get_output_size(&ow, &oh);
+        if (oh > 300)
+            scale = 2;
+    }
+#endif
     int char_w = 8 * scale;
     int char_h = 8 * scale;
     int pad_x = 5 * scale;
@@ -157,7 +168,16 @@ static void draw_osd_message(SDL_Surface *surface)
     int active_w = surface->w;
 #if defined(__PSP2__) || defined(__SWITCH__)
     if (mainMenu_displayAuto && autoDisplayRect.valid && autoDisplayRect.width > 0) {
-        active_w = autoDisplayRect.hires ? (autoDisplayRect.width * 2) : autoDisplayRect.width;
+#if defined(__PSP2__)
+        if (vita_filters_is_active()) {
+            int ow = 0, oh = 0;
+            vita_filters_get_output_size(&ow, &oh);
+            active_w = ow;
+        } else
+#endif
+        {
+            active_w = autoDisplayRect.hires ? (autoDisplayRect.width * 2) : autoDisplayRect.width;
+        }
         if (active_w > surface->w)
             active_w = surface->w;
     }

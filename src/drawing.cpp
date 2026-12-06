@@ -33,6 +33,9 @@
 #include <ctype.h>
 #include <assert.h>
 #include "config.h"
+#ifdef __PSP2__
+#include "vita_filters.h"
+#endif
 #include "uae.h"
 #include "options.h"
 #include "thread.h"
@@ -1841,10 +1844,15 @@ static __inline__ void pfield_doline (int lineno)
 void init_row_map (void)
 {
   int i;
-  int surface_height = prSDLScreen->h;
+#ifdef __PSP2__
+  SDL_Surface *target = vita_filters_get_emu_surface();
+#else
+  SDL_Surface *target = prSDLScreen;
+#endif
+  int surface_height = target->h;
 
-	gfx_mem = (char *)prSDLScreen->pixels;
-	gfx_rowbytes = prSDLScreen->pitch;
+	gfx_mem = (char *)target->pixels;
+	gfx_rowbytes = target->pitch;
   for (i = 0; i < gfxHeight + 1; i++) {
 		int safe_i = (i < surface_height) ? i : (surface_height - 1);
 		if (safe_i < 0) safe_i = 0;
@@ -2386,7 +2394,12 @@ static _INLINE_ void finish_drawing_frame (void)
 	int auto_start_line = -1;
 
 	if (auto_display_needs_clear > 0 && !displayAutoMode) {
+#ifdef __PSP2__
+		SDL_Surface *clear_target = vita_filters_get_emu_surface();
+		uae4all_memclr (gfx_mem, gfx_rowbytes * (unsigned)(clear_target != NULL ? clear_target->h : mainMenu_displayedLines));
+#else
 		uae4all_memclr (gfx_mem, gfx_rowbytes * (unsigned)(prSDLScreen != NULL ? prSDLScreen->h : mainMenu_displayedLines));
+#endif
 		auto_display_needs_clear--;
 	}
 
@@ -2407,8 +2420,13 @@ static _INLINE_ void finish_drawing_frame (void)
 		if (autoDisplayRect.valid) {
 			int vleft, vright, vadj;
 			int max_units = max_diwlastword;
-			if (prSDLScreen != NULL) {
-				int surface_units = autoDisplayRect.hires ? (prSDLScreen->w >> 1) : prSDLScreen->w;
+#ifdef __PSP2__
+			SDL_Surface *target_surf = vita_filters_get_emu_surface();
+#else
+			SDL_Surface *target_surf = prSDLScreen;
+#endif
+			if (target_surf != NULL) {
+				int surface_units = autoDisplayRect.hires ? (target_surf->w >> 1) : target_surf->w;
 				if (surface_units < max_units)
 					max_units = surface_units;
 			}
@@ -2430,7 +2448,7 @@ static _INLINE_ void finish_drawing_frame (void)
 				!last_cleared_auto_rect.valid;
 
 			if (rect_changed) {
-				uae4all_memclr (gfx_mem, gfx_rowbytes * (unsigned)(prSDLScreen != NULL ? prSDLScreen->h : mainMenu_displayedLines));
+				uae4all_memclr (gfx_mem, gfx_rowbytes * (unsigned)(target_surf != NULL ? target_surf->h : mainMenu_displayedLines));
 				last_cleared_auto_rect = autoDisplayRect;
 				if (auto_display_needs_clear > 0)
 					auto_display_needs_clear--;
@@ -2630,11 +2648,19 @@ static _INLINE_ void finish_drawing_frame (void)
 
 void vsync_handle_redraw (int long_frame, int lof_changed)
 {
+#ifdef __PSP2__
+	SDL_Surface *redraw_target = vita_filters_get_emu_surface();
+	if(redraw_target != NULL && gfx_mem != (char *)redraw_target->pixels)
+	{
+    init_row_map();
+	}
+#else
 	if(gfx_mem != (char *)prSDLScreen->pixels)
 	{
 		// These may have changed in vsync_handler
     init_row_map();
 	}
+#endif
 
 	last_redraw_point++;
 	count_frame ();

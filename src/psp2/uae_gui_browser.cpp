@@ -48,14 +48,80 @@ static bool s_cd_mode = false;
 static bool s_conf_mode = false;
 static bool s_lha_mode = false;
 static bool s_state_mode = false;
+static bool s_rom_mode = false;
 static SDL_Surface *s_cover_surf = NULL;
 static char s_cover_loaded_path[MAX_PATH_LEN] = "";
+
+static const char *s_all_partitions[] = { "ux0:", "uma0:", "ur0:", "imc0:", "xmc0:" };
+static const char *s_mounted_partitions[5];
+static int s_num_partitions = 0;
+
+static bool is_partition_root(const char *path)
+{
+    if (!path) return false;
+    size_t len = strlen(path);
+    if (len >= 4 && len <= 5 && path[len - 1] == ':')
+        return true;
+    if (len >= 5 && len <= 6 && path[len - 2] == ':' && path[len - 1] == '/')
+        return true;
+    return false;
+}
+
+static void extract_partition_prefix(const char *path, char *out, size_t out_size)
+{
+    const char *colon = path ? strchr(path, ':') : NULL;
+    if (colon && (size_t)(colon - path + 1) < out_size) {
+        size_t len = (size_t)(colon - path + 1);
+        memcpy(out, path, len);
+        out[len] = '\0';
+        return;
+    }
+    snprintf(out, out_size, "ux0:");
+}
+
+static void detect_mounted_partitions(void)
+{
+    s_num_partitions = 0;
+    for (int i = 0; i < 5; i++) {
+        SceUID d = sceIoDopen(s_all_partitions[i]);
+        if (d >= 0) {
+            sceIoDclose(d);
+            s_mounted_partitions[s_num_partitions++] = s_all_partitions[i];
+        }
+    }
+    if (s_num_partitions == 0) {
+        s_mounted_partitions[0] = "ux0:";
+        s_num_partitions = 1;
+    }
+}
+
+static int find_partition_index(const char *path)
+{
+    char prefix[16];
+    extract_partition_prefix(path, prefix, sizeof(prefix));
+    for (int i = 0; i < s_num_partitions; i++) {
+        if (strcasecmp(prefix, s_mounted_partitions[i]) == 0)
+            return i;
+    }
+    return 0;
+}
 
 static bool is_supported_ext(const char *name)
 {
     const char *ext = strrchr(name, '.');
     if (!ext) return false;
 
+    if (s_rom_mode) {
+        return (strcasecmp(ext, ".rom") == 0 ||
+                strcasecmp(ext, ".bin") == 0 ||
+                strcasecmp(ext, ".ext") == 0 ||
+                strcasecmp(ext, ".a500") == 0 ||
+                strcasecmp(ext, ".a600") == 0 ||
+                strcasecmp(ext, ".a1200") == 0 ||
+                strcasecmp(ext, ".a4000") == 0 ||
+                strcasecmp(ext, ".cd32") == 0 ||
+                strcasecmp(ext, ".cdtv") == 0);
+    }
     if (s_conf_mode) {
         return (strcasecmp(ext, ".conf") == 0);
     }
@@ -124,7 +190,7 @@ static void scan_directory(const char *path)
 {
     s_num_entries = 0;
     
-    if (strcmp(path, "ux0:") != 0 && strcmp(path, "ux0:/") != 0 && strlen(path) > 4) {
+    if (!is_partition_root(path) && strlen(path) > 5) {
         strncpy(s_entries[0].name, "..", sizeof(s_entries[0].name));
         s_entries[0].is_dir = true;
         s_entries[0].size = 0;
@@ -241,10 +307,19 @@ int vita_gui_run_browser(char *out_path, const char *start_dir, int disk_drive_i
     s_hdf_mode = (disk_drive_idx >= 4 && disk_drive_idx < 8);
     s_cd_mode = (disk_drive_idx == 8);
     s_conf_mode = (disk_drive_idx == 9);
-    s_lha_mode = (disk_drive_idx == 11);
     s_state_mode = (disk_drive_idx == 10);
+    s_lha_mode = (disk_drive_idx == 11);
+    s_rom_mode = (disk_drive_idx == 12);
+    detect_mounted_partitions();
     if (start_dir && strlen(start_dir) > 0) {
-        strncpy(s_current_dir, start_dir, sizeof(s_current_dir) - 1);
+        SceUID test_d = sceIoDopen(start_dir);
+        if (test_d >= 0) {
+            sceIoDclose(test_d);
+            strncpy(s_current_dir, start_dir, sizeof(s_current_dir) - 1);
+            s_current_dir[sizeof(s_current_dir) - 1] = '\0';
+        } else {
+            snprintf(s_current_dir, sizeof(s_current_dir), "%s", s_mounted_partitions[0]);
+        }
     }
 
     scan_directory(s_current_dir);
@@ -311,6 +386,16 @@ int vita_gui_run_browser(char *out_path, const char *start_dir, int disk_drive_i
             selected_idx = find_next_letter_index(selected_idx, 1);
         }
 
+        if (input.pressed & SCE_CTRL_SELECT && s_num_partitions > 1) {
+            int cur_part = find_partition_index(s_current_dir);
+            int next_part = (cur_part + 1) % s_num_partitions;
+            snprintf(s_current_dir, sizeof(s_current_dir), "%s", s_mounted_partitions[next_part]);
+            scan_directory(s_current_dir);
+            selected_idx = 0;
+            scroll_offset = 0;
+            last_cover_idx = -1;
+        }
+
         if (selected_idx < scroll_offset) {
             scroll_offset = selected_idx;
         }
@@ -358,7 +443,7 @@ int vita_gui_run_browser(char *out_path, const char *start_dir, int disk_drive_i
                         if (last_slash && last_slash != s_current_dir) {
                             *last_slash = '\0';
                         } else {
-                            strcpy(s_current_dir, "ux0:");
+                            extract_partition_prefix(s_current_dir, s_current_dir, sizeof(s_current_dir));
                         }
                     } else {
                         char new_dir[MAX_PATH_LEN];
@@ -400,8 +485,14 @@ int vita_gui_run_browser(char *out_path, const char *start_dir, int disk_drive_i
         SDL_FillRect(prSDLScreen, NULL, to_sdl_color(VITA_COLOR_BG));
 
         char browser_title[128];
-        if (disk_drive_idx == 9)
-            snprintf(browser_title, sizeof(browser_title), "SELECT WHDLOAD LHA");
+        if (s_conf_mode)
+            snprintf(browser_title, sizeof(browser_title), "LOAD CONFIGURATION");
+        else if (s_state_mode)
+            snprintf(browser_title, sizeof(browser_title), "IMPORT SAVESTATE");
+        else if (s_lha_mode)
+            snprintf(browser_title, sizeof(browser_title), "SELECT WHDLOAD ARCHIVE");
+        else if (s_rom_mode)
+            snprintf(browser_title, sizeof(browser_title), "SELECT KICKSTART ROM");
         else if (s_hdf_mode)
             snprintf(browser_title, sizeof(browser_title), "SELECT HDF FOR SLOT %d", disk_drive_idx - 3);
         else if (s_cd_mode)
@@ -550,22 +641,29 @@ int vita_gui_run_browser(char *out_path, const char *start_dir, int disk_drive_i
         SDL_FillRect(prSDLScreen, &ftr_r, to_sdl_color(VITA_COLOR_FOOTER));
         vita_draw_rounded_rect_outline(0, VITA_SCREEN_H - 42, VITA_SCREEN_W, 42, 0.0f, 1.0f, VITA_COLOR_CARD_BORDER);
 
-        float cur_x = 20.0f;
+        float cur_x = 16.0f;
         float btn_y = VITA_SCREEN_H - 32.0f;
 
-        vita_draw_hint_item(cur_x, btn_y, VITA_BTN_CROSS, "Insert");
-        cur_x += 115.0f;
+        vita_draw_hint_item(cur_x, btn_y, VITA_BTN_CROSS, "Open");
+        cur_x = vita_hint_item_end_x(cur_x, VITA_BTN_CROSS, "Open") + 14.0f;
 
         vita_draw_hint_item(cur_x, btn_y, VITA_BTN_CIRCLE, "Back");
-        cur_x += 100.0f;
+        cur_x = vita_hint_item_end_x(cur_x, VITA_BTN_CIRCLE, "Back") + 14.0f;
 
-        vita_draw_hint_item(cur_x, btn_y, VITA_BTN_TRIANGLE, "Jump A-Z");
-        cur_x += 170.0f;
+        vita_draw_hint_item(cur_x, btn_y, VITA_BTN_TRIANGLE, "A-Z");
+        cur_x = vita_hint_item_end_x(cur_x, VITA_BTN_TRIANGLE, "A-Z") + 14.0f;
 
         vita_draw_hint_item(cur_x, btn_y, VITA_BTN_SQUARE, "Eject");
+        cur_x = vita_hint_item_end_x(cur_x, VITA_BTN_SQUARE, "Eject") + 14.0f;
 
-        vita_draw_hint_item(VITA_SCREEN_W - 270.0f, btn_y, VITA_BTN_L, "");
-        vita_draw_hint_item(VITA_SCREEN_W - 235.0f, btn_y, VITA_BTN_R, "Page Up/Down");
+        if (s_num_partitions > 1) {
+            char drv_lbl[24];
+            extract_partition_prefix(s_current_dir, drv_lbl, sizeof(drv_lbl));
+            vita_draw_hint_item(cur_x, btn_y, VITA_BTN_SELECT, drv_lbl);
+        }
+
+        vita_draw_hint_item(VITA_SCREEN_W - 220.0f, btn_y, VITA_BTN_L, "");
+        vita_draw_hint_item(VITA_SCREEN_W - 182.0f, btn_y, VITA_BTN_R, "Page");
 
         SDL_Flip(prSDLScreen);
         SDL_Delay(16);
