@@ -153,6 +153,7 @@ void vita_gui_show_boot_splash(const char *stage, float progress);
 int  vita_start_action(void);
 int  vita_start_action_restart(void);
 void vita_set_launch_media(int media);
+void vita_mark_config_preserved(void);
 
 void vita_view_floppy(VitaInputState *input, int *selected_item);
 void vita_view_hard_disk(VitaInputState *input, int *selected_item);

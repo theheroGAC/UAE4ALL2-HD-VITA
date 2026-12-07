@@ -3,6 +3,7 @@
 
 #include "sysconfig.h"
 
+extern int has_media_config(int media_type);
 extern void SetDefaultMenuSettings(int general);
 extern void ApplyCd32Profile(void);
 extern void ApplyA500Profile(void);

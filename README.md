@@ -1,4 +1,4 @@
-# UAE4ALL2 HD — PlayStation Vita 1.15
+# UAE4ALL2 HD — PlayStation Vita 1.16
 
 A cleaned PlayStation Vita build of UAE4ALL2 HD, an Amiga emulator based on the UAE4ALL2 project.
 
@@ -40,7 +40,7 @@ uae4all2hd.vpk
 - Streamlined on-screen indicators: removed redundant top-right activity boxes so only the native UAE status bar renders when enabled
 - Vita menu with game library, floppy, hard disk, WHDLoad, presets, hardware, CD32, display, controls, savestates and system tabs (short labels: Lib, Floppy, HDD, WHD, Preset, HW, CD32, Video, Pad, Save, Sys)
 - Multi-partition storage browser supporting `ux0:`, `uma0:`, `ur0:`, `imc0:` and `xmc0:` (cycle partitions with `SELECT`) across floppies, HDFs, LHA archives, configs, savestates and Kickstart ROMs
-- Game Library tab with recursive scan of configured folders, cached index, automatic stale check, `RECENT` play history filter, OSK text search, Boxart Cover Downloader (`CIRCLE`), and per-type filtering (All, Favourites, Recent, Floppy, WHDLoad, Hard Disk, CD32, LHA)
+- Game Library tab with recursive scan of configured folders, cached index, automatic stale check, `RECENT` play history filter, OSK text search, Boxart Cover Downloader (`CIRCLE`), and visible touch/SELECT filter pills (`ALL`, `FAV`, `RECENT`, `FLOPPY`, `WHDLOAD`, `HDF`, `CD32`, `LHA`)
 - One-press game launch from the Library for ADF/IPF, HDF, WHDLoad, LHA and CD32 images, plus TRIANGLE favourites shared with the WHDLoad tab
 - Custom library folders through `ux0:/data/uae4all/library_roots.txt` (one per line; only these folders are scanned, an empty file disables the scan)
 - Library scan can be cancelled with TRIANGLE and auto-scan disabled from `System -> Library Auto-Scan on Startup`
@@ -48,8 +48,8 @@ uae4all2hd.vpk
 - Dedicated CD32 tab with image insert/eject, multi-disc select, one-press CD32 preset, NVRAM reset and CD32 pad remap (Blue, Red, Yellow, Green, Forward, Reverse, Play onto Vita buttons)
 - Animated Boing Ball startup splash with real initialization stages and progress bar
 - Redesigned Kickstart ROM Missing BIOS alert window featuring a DIP-40 microchip icon, color-coded hardware model cards, target path indicator and direct `Browse ROM...` selector
-- About screen with version 1.15, automatic scrolling credits, and built-in GitHub release update checker (`theheroGAC/UAE4ALL2-HD-VITA`) with automatic startup notification badge (`NEW vX.YY`), scrollable release notes modal and VPK downloader to `ux0:/pkgs/` (`System -> Check for Updates`)
-- Dedicated LHA filter in the Game Library tab with automatic extraction and launch
+- About screen with version 1.16, automatic scrolling credits, and built-in GitHub release update checker (`theheroGAC/UAE4ALL2-HD-VITA`) with automatic startup notification badge (`NEW vX.YY`), scrollable release notes modal and VPK downloader to `ux0:/pkgs/` (`System -> Check for Updates`)
+- Visible interactive **LHA** filter chip in the Game Library tab with automatic archive extraction and launch
 - Enhanced IPF floppy compatibility with variable-density decoding and weak bit handling (CapsLib)
 - In-game menu seamless RESUME: changing display, control or audio settings resumes without restarting
 - Hot multi-disk floppy swapping: inserting Disk 2 into DF0 during play resumes without resetting the Amiga
@@ -129,7 +129,7 @@ kick40060.CD32
 kick40060.CD32.ext
 ```
 
-`kick40060.CD32` is the 512 KiB main CD32 Kickstart ROM and `kick40060.CD32.ext` is the 512 KiB CD32 Extended ROM. The extended ROM is what selects the CD32 hardware path and maps Akiko at `$B80000`; an A1200 `kick31.rom` cannot replace either CD32 file. A single combined 1 MiB `kick40060.CD32` image is also recognized. The filenames are case-sensitive on some Vita storage setups.
+`kick40060.CD32` is the 512 KiB main CD32 Kickstart ROM and `kick40060.CD32.ext` is the 512 KiB CD32 Extended ROM. The extended ROM is what selects the CD32 hardware path and maps Akiko at `$B80000`; an A1200 `kick31.rom` cannot replace either CD32 file. A single combined 1 MiB `kick40060.CD32` image is also recognized. Lookup is case-insensitive (`kick40060.cd32`, `kick40060.cd32.ext`, etc.) across `kickstarts/`, `kick/`, `kickstart/`, `bios/`, `roms/`, and the UAE4ALL data root.
 
 The emulator also accepts `kickcustom.rom` / `custom.rom` for a user ROM, and `aros-amiga-m68k-rom.bin` / `aros.rom` for the AROS fallback ROM (`aros-amiga-m68k-ext.bin` is the matching extended ROM).
 
@@ -197,11 +197,25 @@ The dedicated **WHDLoad** tab automates game installation, configuration, and on
 
 The browser recognizes common Amiga disk formats including ADF, ADZ, DMS, IPF, ZIP, LHA and LZH. ZIP and LHA/LZH archives selected from the Floppy tab must contain a supported disk image. LHA archives selected from the WHDLoad tab are extracted as game files. DMS archives are decompressed to a temporary ADF when they are mounted, so the game can read and write the disk during the session but changes are not written back into the archive; password-protected archives are refused. IPF images are decoded through the included CAPS image library as read-only media, with protected and variable-density data handled where compatible with the Vita floppy timing path. Compatibility still depends on the quality and variant of the IPF dump.
 
-## CD32 support
+## CD32 support & Setup Guide
+
+### Step-by-step CD32 tutorial
+
+1. **Copy the CD32 BIOS + Extended ROM pair** into `ux0:/data/uae4all/kickstarts/` (also detected case-insensitively in `kick/`, `kickstart/`, `bios/`, `roms/`, or `uma0:/data/uae4all/`):
+   - Main ROM (`524288` bytes): `kick40060.CD32` or `kick40060.cd32` (MD5 `5f8924d013dd57a89cf349f4cdedc6b1`)
+   - Extended ROM (`524288` bytes): `kick40060.CD32.ext` or `kick40060.cd32.ext` (MD5 `bb72565701b1b6faece07d68ea5da639`)
+   - Alternatively, use a single combined `1048576`-byte (`1 MiB`) CD32 ROM (`kick40060.CD32`, MD5 `f2f241bf094168cfb9e7805dc2856433`).
+2. **Prepare your CD32 disc images** in `.chd` (recommended), `.cue` + `.bin` (keep `.cue` and `.bin` files in the same folder), `.iso`, or `.m3u` playlists for multi-disc titles. Avoid raw standalone multi-track `.bin` without its `.cue` when the game expects CD audio tracks.
+3. **Launch a CD32 game**:
+   - Either select it directly from **Lib (Library)** (filter by `CD32` using `SELECT` or tapping the `CD32` pill) and press `CROSS`, **or**
+   - Open the **CD32** tab, select **CD32 CD Image**, browse to your `.chd`/`.cue`/`.iso`/`.m3u`, and press `START` to boot.
+4. **Controls & saves**: CD32 automatically configures `68020`, `AGA`, `2 MB Chip RAM`, `Akiko`, `0` floppy drives, and saves 1 KB CD32 NVRAM to `ux0:/data/uae4all/saves/cd32.nvram`. Customize CD32 buttons (`Blue`, `Red`, `Yellow`, `Green`, `Forward`, `Reverse`, `Play`) in the **CD32** tab, and use `System -> Save Game Configuration` to save per-game overrides.
+
+### Notes & formats
 
 - Open the `CD32` tab and select an `.iso`, raw `.bin`, `.cue`, `.chd` or `.m3u` in **CD32 CD Image**.
-- Mounting a CD image automatically selects the CD32 Kickstart pair, AGA chipset, 2 MiB chip RAM, 68020 CPU mode and one floppy drive; the settings can still be changed before rebooting.
-- CUE files can reference separate data and audio BIN files and can contain multiple tracks with INDEX 00/01, PREGAP and POSTGAP.
+- Mounting a CD image automatically selects the CD32 Kickstart pair, AGA chipset, 2 MiB Chip RAM, 0 MiB Fast RAM, 68020 CPU mode and disables floppy drives; settings can be customized before booting or saved per game.
+- CUE files can reference separate data and audio BIN/WAV files (case-insensitively on Vita) and support multiple tracks with INDEX 00/01, PREGAP and POSTGAP.
 - M3U playlists behave like WinUAE: every line lists a CD image (`.cue`, `.bin`, `.iso` or `.chd`), relative paths are resolved against the playlist folder and empty lines, `#` comments and missing entries are skipped. The item shows `Disc n/N` and LEFT / RIGHT switch disc while the game keeps running.
 - CD audio is mixed through the Vita SDL audio output.
 - The CD32 tab can eject or replace the mounted image while the emulator is paused in the menu.
@@ -270,7 +284,7 @@ The packaged copies are `psp2data/data/sounds/floppy_drive.ogg` and `psp2data/da
 - **Reboot Amiga Emulation**: hard resets the Amiga with the current settings.
 - **Take Screenshot**: captures the next emulated frame as a unique timestamped PNG (`ux0:/data/uae4all/screenshots/<game>_YYYYMMDD_HHMMSS.png`) with Auto Display cropping and an OSD confirmation toast.
 - **FTP File Transfer**: opens the anonymous FTP server on port `1337` with sleep prevention active.
-- **About UAE4All2 HD v1.15**: version 1.15 with scrolling credits.
+- **About UAE4All2 HD v1.16**: version 1.16 with scrolling credits.
 - **PS Vita CPU Clock Profile**: toggle between `Maximum (444 / 222 MHz)` and `Balanced (333 / 166 MHz)` power-saving clocks.
 - **Check for Updates**: connects over HTTPS (`libcurl` + OpenSSL + `app0:/data/cacert.pem`) to `github.com/theheroGAC/UAE4ALL2-HD-VITA/releases/latest`, displays scrollable release notes when a newer release exists, and downloads the updated `.vpk` to `ux0:/pkgs/`. On startup, a non-blocking background check displays a `NEW vX.YY` badge in the header when an update is available.
 - **Startup**: displays `Loading UAE4ALL2 HD...` before the main interface is opened.
@@ -288,7 +302,7 @@ cmake .. -DBUILD_PSP2=ON -DCMAKE_BUILD_TYPE=Release
 ninja uae4all2.vpk
 ```
 
-The build output is `uae4all2hd.vpk`. The Vita package uses Title ID `UAE4ALLHD` and application version `01.15`, so it installs separately from the legacy UAE4ALL2.
+The build output is `uae4all2hd.vpk`. The Vita package uses Title ID `UAE4ALLHD` and application version `01.16`, so it installs separately from the legacy UAE4ALL2.
 
 Ensure the VitaSDK toolchain includes `ftpvita`, `curl`, `ssl`, and `crypto` libraries before building.
 

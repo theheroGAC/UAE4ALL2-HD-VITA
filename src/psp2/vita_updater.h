@@ -5,7 +5,7 @@
 extern "C" {
 #endif
 
-#define UAE4ALL_VITA_VERSION "1.15"
+#define UAE4ALL_VITA_VERSION "1.16"
 
 enum {
 	VITA_UPD_IDLE = 0,

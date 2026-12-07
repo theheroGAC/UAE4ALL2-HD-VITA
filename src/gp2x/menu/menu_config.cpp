@@ -15,6 +15,9 @@
 #include "cfgfile.h"
 #ifdef __PSP2__
 #include "cdrom.h"
+extern int kickstart_warning;
+extern "C" int vita_set_kickstart(int index, int load_rom);
+extern "C" void vita_mark_config_preserved(void);
 #endif
 #if defined(__PSP2__) || defined(__SWITCH__)
 #include "midi_synth.h"
@@ -244,24 +247,10 @@ void SetDefaultMenuSettings(int general)
     mainMenu_fastMemory = 0;	/* off */
     UpdateMemorySettings();
 
-	if(general < 2) 
-	{
-		mainMenu_bootHD=DEFAULT_ENABLE_HD;
-		kill_hd_configs();
-    }
-
-    if(general > 0) {
-		  //reset floppies
-        uae4all_image_file0[0] = '\0';
-        uae4all_image_file1[0] = '\0';
-        uae4all_image_file2[0] = '\0';
-        uae4all_image_file3[0] = '\0';
-
-        mainMenu_drives = DEFAULT_DRIVES;
-    }
-
-    if (general == 1) {
+    if (general == 1 || general == 5) {
         nr_drives = DEFAULT_DRIVES;
+        mainMenu_bootHD = DEFAULT_ENABLE_HD;
+        kill_hd_configs();
         uae4all_hard_dir[0] = '\0';
         uae4all_hard_file0[0] = '\0';
         uae4all_hard_file1[0] = '\0';
@@ -271,6 +260,7 @@ void SetDefaultMenuSettings(int general)
         uae4all_hard_file_ro[1] = 0;
         uae4all_hard_file_ro[2] = 0;
         uae4all_hard_file_ro[3] = 0;
+        mainMenu_whdload_game[0] = '\0';
         strcpy(custom_kickrom, "./kick.rom");
         kickstart = DEFAULT_KICKSTART;
         snprintf(romfile, sizeof(romfile), "%s/kickstarts/%s", launchDir, kickstarts_rom_names[kickstart]);
@@ -288,6 +278,17 @@ void SetDefaultMenuSettings(int general)
         cdrom_close_image();
 #endif
         bReloadKickstart = 1;
+    } else if (general < 2) {
+        mainMenu_bootHD = DEFAULT_ENABLE_HD;
+        kill_hd_configs();
+    }
+
+    if (general > 0) {
+        uae4all_image_file0[0] = '\0';
+        uae4all_image_file1[0] = '\0';
+        uae4all_image_file2[0] = '\0';
+        uae4all_image_file3[0] = '\0';
+        mainMenu_drives = DEFAULT_DRIVES;
     }
     mainMenu_floppyspeed = 100;
 
@@ -693,6 +694,7 @@ void ApplyA500Profile(void)
     mainMenu_autoCrop = 0;
     if (mainMenu_drives < 1)
         mainMenu_drives = DEFAULT_DRIVES;
+    nr_drives = mainMenu_drives;
     UpdateCPUModelSettings();
     UpdateMemorySettings();
     UpdateChipsetSettings();
@@ -717,6 +719,7 @@ void ApplyA1200Profile(void)
     mainMenu_autoCrop = 0;
     if (mainMenu_drives < 1)
         mainMenu_drives = DEFAULT_DRIVES;
+    nr_drives = mainMenu_drives;
     UpdateCPUModelSettings();
     UpdateMemorySettings();
     UpdateChipsetSettings();
@@ -730,10 +733,11 @@ void ApplyCd32Profile(void)
     mainMenu_CPU_model = 1;
     mainMenu_chipset = 2;
     mainMenu_chipMemory = 2;
-    mainMenu_fastMemory = 4;
+    mainMenu_fastMemory = 0;
     mainMenu_slowMemory = 0;
     mainMenu_bootHD = 0;
     mainMenu_drives = 0;
+    nr_drives = 0;
     mainMenu_autoCrop = 0;
     UpdateCPUModelSettings();
     UpdateMemorySettings();
@@ -1269,14 +1273,27 @@ static void replace(char * str,char replace, char toreplace)
 }
 
 
+static const char *get_config_base_dir(void)
+{
+    return (launchDir[0] != '\0') ? launchDir : "ux0:/data/uae4all";
+}
+
 int create_configfilename(char *dest, char *basename, int fromDir)
 {
     if (!dest || !basename || basename[0] == '\0') return 0;
 
-    const char *p = strrchr(basename, '/');
-    if (!p) p = strrchr(basename, '\\');
-    if (p) p++;
-    else p = basename;
+    const char *slash = strrchr(basename, '/');
+    const char *bslash = strrchr(basename, '\\');
+    const char *p = basename;
+    if (slash && (!bslash || slash > bslash))
+        p = slash + 1;
+    else if (bslash)
+        p = bslash + 1;
+    if (p == basename) {
+        const char *colon = strrchr(p, ':');
+        if (colon)
+            p = colon + 1;
+    }
 
     char filename[256];
     strncpy(filename, p, sizeof(filename) - 1);
@@ -1287,46 +1304,203 @@ int create_configfilename(char *dest, char *basename, int fromDir)
         if (pch) *pch = '\0';
     }
 
-    const char *base_dir = (launchDir[0] != '\0') ? launchDir : "ux0:/data/uae4all";
-    snprintf(dest, 300, "%s/conf/%s.conf", base_dir, filename);
+    snprintf(dest, 300, "%s/conf/%s.conf", get_config_base_dir(), filename);
     return 1;
 }
 
+static int resolve_media_config_path(int general, char *path, size_t path_size, int for_save)
+{
+    const char *base_dir = get_config_base_dir();
+    if (!path || path_size == 0) return 0;
+    path[0] = '\0';
+
+    if (general == 0) {
+        if (uae4all_image_file0[0])
+            return create_configfilename(path, uae4all_image_file0, 0);
+        if (mainMenu_bootHD == 2 && uae4all_hard_file0[0])
+            return create_configfilename(path, uae4all_hard_file0, 0);
+        if (mainMenu_bootHD == 1 && mainMenu_whdload_game[0])
+            return create_configfilename(path, mainMenu_whdload_game, 1);
+        if (mainMenu_bootHD == 1 && uae4all_hard_dir[0])
+            return create_configfilename(path, uae4all_hard_dir, 1);
+#ifdef __PSP2__
+        if (current_cd_image[0])
+            return create_configfilename(path, current_cd_image, 0);
+#endif
+        snprintf(path, path_size, "%s/conf/default.conf", base_dir);
+        return 1;
+    }
+    if (general == 1) {
+        if (!for_save && config_load_filename[0] != '\0')
+            snprintf(path, path_size, "%s", config_load_filename);
+        else
+            snprintf(path, path_size, "%s/conf/uaeconfig.conf", base_dir);
+        return 1;
+    }
+    if (general == 2) {
+        if (mainMenu_bootHD == 1 && mainMenu_whdload_game[0] != '\0')
+            return create_configfilename(path, mainMenu_whdload_game, 1);
+        if (mainMenu_bootHD == 1 && uae4all_hard_dir[0] != '\0')
+            return create_configfilename(path, uae4all_hard_dir, 1);
+        if (uae4all_hard_file0[0] != '\0')
+            return create_configfilename(path, uae4all_hard_file0, 0);
+        if (uae4all_hard_dir[0] != '\0')
+            return create_configfilename(path, uae4all_hard_dir, 1);
+        if (!for_save) return 0;
+        snprintf(path, path_size, "%s/conf/uaeconfig.conf", base_dir);
+        return 1;
+    }
+    if (general == 3) {
+        snprintf(path, path_size, config_filename, base_dir);
+        return 1;
+    }
+    if (general == 4 && !for_save) {
+        if (mainMenu_whdload_game[0] != '\0')
+            return create_configfilename(path, mainMenu_whdload_game, 1);
+        if (uae4all_hard_dir[0] != '\0')
+            return create_configfilename(path, uae4all_hard_dir, 1);
+        return 0;
+    }
+    if (general == 5) {
+        if (config_load_filename[0] == '\0') return 0;
+        snprintf(path, path_size, "%s", config_load_filename);
+        return 1;
+    }
+    if (general == 6) {
+#ifdef __PSP2__
+        if (current_cd_image[0] != '\0')
+            return create_configfilename(path, current_cd_image, 0);
+#endif
+        return 0;
+    }
+    return 0;
+}
+
+int has_media_config(int media_type)
+{
+    char path[300];
+    path[0] = '\0';
+    if (media_type == 0) {
+        if (!uae4all_image_file0[0] || !create_configfilename(path, uae4all_image_file0, 0))
+            return 0;
+    } else if (media_type == 1) {
+        if (!uae4all_hard_file0[0] || !create_configfilename(path, uae4all_hard_file0, 0))
+            return 0;
+    } else if (media_type == 2) {
+        if (mainMenu_whdload_game[0]) {
+            if (!create_configfilename(path, mainMenu_whdload_game, 1))
+                return 0;
+        } else if (uae4all_hard_dir[0]) {
+            if (!create_configfilename(path, uae4all_hard_dir, 1))
+                return 0;
+        } else {
+            return 0;
+        }
+    } else if (media_type == 3) {
+#ifdef __PSP2__
+        if (!current_cd_image[0] || !create_configfilename(path, current_cd_image, 0))
+            return 0;
+#else
+        return 0;
+#endif
+    } else {
+        return 0;
+    }
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0;
+    fclose(f);
+    return 1;
+}
+
+static void copy_escaped_path(char *dst, size_t dst_size, const char *src, char old_c, char new_c)
+{
+    if (!dst || dst_size == 0) return;
+    if (!src) {
+        dst[0] = '\0';
+        return;
+    }
+    strncpy(dst, src, dst_size - 1);
+    dst[dst_size - 1] = '\0';
+    replace(dst, new_c, old_c);
+}
+
+#if defined(__PSP2__) || defined(__SWITCH__)
+static int parse_custom_preset_kv(const char *key, int val, int legacy_set)
+{
+    static const struct {
+        const char *name;
+        int (*arr)[MAX_NUM_CONTROLLERS];
+    } btn_map[] = {
+        { "up", mainMenu_customPreset_up },
+        { "down", mainMenu_customPreset_down },
+        { "left", mainMenu_customPreset_left },
+        { "right", mainMenu_customPreset_right },
+        { "stickup", mainMenu_customPreset_stickup },
+        { "stickdown", mainMenu_customPreset_stickdown },
+        { "stickleft", mainMenu_customPreset_stickleft },
+        { "stickright", mainMenu_customPreset_stickright },
+        { "A", mainMenu_customPreset_A },
+        { "B", mainMenu_customPreset_B },
+        { "X", mainMenu_customPreset_X },
+        { "Y", mainMenu_customPreset_Y },
+        { "L", mainMenu_customPreset_L },
+        { "R", mainMenu_customPreset_R }
+#ifdef __SWITCH__
+        ,{ "L2", mainMenu_customPreset_L2 },
+        { "R2", mainMenu_customPreset_R2 },
+        { "L3", mainMenu_customPreset_L3 },
+        { "R3", mainMenu_customPreset_R3 }
+#endif
+    };
+
+    int set_num = 0;
+    const char *rest = NULL;
+    if (strncmp(key, "custom", 6) == 0 && key[6] >= '1' && key[6] <= '9') {
+        char *endp = NULL;
+        set_num = (int)strtol(key + 6, &endp, 10);
+        if (!endp || *endp != '_') return 0;
+        rest = endp + 1;
+    } else if (key[0] == '_' && legacy_set >= 1 && legacy_set <= MAX_NUM_CUSTOM_PRESETS) {
+        set_num = legacy_set;
+        rest = key + 1;
+    } else {
+        return 0;
+    }
+
+    int set_idx = set_num - 1;
+    if (set_idx < 0 || set_idx >= MAX_NUM_CUSTOM_PRESETS)
+        return 0;
+
+    const char *ply = strstr(rest, "_Ply");
+    if (!ply) return 0;
+    int ply_idx = atoi(ply + 4);
+    if (ply_idx < 0 || ply_idx >= MAX_NUM_CONTROLLERS)
+        return 0;
+
+    size_t btn_len = (size_t)(ply - rest);
+    for (size_t k = 0; k < sizeof(btn_map) / sizeof(btn_map[0]); k++) {
+        if (strlen(btn_map[k].name) == btn_len && strncmp(rest, btn_map[k].name, btn_len) == 0) {
+            btn_map[k].arr[set_idx][ply_idx] = val;
+            return 1;
+        }
+    }
+    return 0;
+}
+#endif
 
 const char *config_save_as_name = NULL;
+
 
 int saveconfig(int general)
 {
     char path[300];
-    const char *base_dir = (launchDir[0] != '\0') ? launchDir : "ux0:/data/uae4all";
-    mkdir("ux0:/data/uae4all", 0777);
-    mkdir("ux0:/data/uae4all/conf", 0777);
+    char conf_dir[300];
+    const char *base_dir = get_config_base_dir();
+    snprintf(conf_dir, sizeof(conf_dir), "%s/conf", base_dir);
+    mkdir(base_dir, 0777);
+    mkdir(conf_dir, 0777);
 
-    switch(general) {
-    case 0:
-        if (!uae4all_image_file0[0]) {
-            snprintf(path, 300, "%s/conf/default.conf", base_dir);
-        } else {
-            if(!create_configfilename(path, uae4all_image_file0, 0))
-                snprintf(path, 300, "%s/conf/default.conf", base_dir);
-        }
-        break;
-    case 1:
-        snprintf(path, 300, "%s/conf/uaeconfig.conf", base_dir);
-        break;
-    case 2:
-        path[0] = '\0';
-        if(mainMenu_bootHD == 1 && uae4all_hard_dir[0] != '\0')
-            create_configfilename(path, uae4all_hard_dir, 1);
-        if(mainMenu_bootHD == 2 && uae4all_hard_file0[0] != '\0')
-            create_configfilename(path, uae4all_hard_file0, 0);
-        if(path[0] == '\0')
-            snprintf(path, 300, "%s/conf/uaeconfig.conf", base_dir);
-        break;
-    case 3:
-        snprintf(path, 300, config_filename, base_dir);
-        break;
-    case 4:
+    if (general == 4) {
 #if defined(__SWITCH__) || defined(__PSP2__)
         char buf[100] = "";
 #ifdef __SWITCH__
@@ -1345,404 +1519,325 @@ int saveconfig(int general)
 #endif
         if (buf[0] == 0)
             return 0;
-        snprintf(path, 300, "%s/conf/%s.conf", base_dir, buf);
+        snprintf(path, sizeof(path), "%s/conf/%s.conf", base_dir, buf);
 #else
         return 0;
 #endif
-        break;
+    } else if (!resolve_media_config_path(general, path, sizeof(path), 1)) {
+        return 0;
     }
 
-
-    FILE *f=fopen(path,"w");
+    FILE *f = fopen(path, "w");
     if (!f) return 0;
-    char buffer[255];
+    char buffer[600];
 
-    snprintf((char*)buffer, 255, "kickstart=%d\n",kickstart);
-    fputs(buffer,f);
+    nr_drives = mainMenu_drives;
+
+    snprintf(buffer, sizeof(buffer), "kickstart=%d\n", kickstart);
+    fputs(buffer, f);
 #if defined(PANDORA) || defined(ANDROIDSDL)
-    snprintf((char*)buffer, 255, "scaling=%d\n",0);
+    snprintf(buffer, sizeof(buffer), "scaling=%d\n", 0);
 #else
-    snprintf((char*)buffer, 255, "scaling=%d\n",mainMenu_enableHWscaling);
+    snprintf(buffer, sizeof(buffer), "scaling=%d\n", mainMenu_enableHWscaling);
 #endif
-    fputs(buffer,f);
+    fputs(buffer, f);
 #if defined(__PSP2__) || defined(__SWITCH__)
-    snprintf((char*)buffer, 255, "shader=%d\n",mainMenu_shader);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "leftstickmouse=%d\n",mainMenu_leftStickMouse);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "touchcontrols=%d\n",mainMenu_touchControls);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "deadzone=%d\n",mainMenu_deadZone);
-    fputs(buffer,f);
-#endif
-    snprintf((char*)buffer, 255, "showstatus=%d\n",mainMenu_showStatus);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "background=%d\n",mainMenu_background);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "font=%d\n",mainMenu_font);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "mousemultiplier=%d\n",mainMenu_mouseMultiplier);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "mouseemulation=%d\n",mainMenu_mouseEmulation);
-    fputs(buffer,f);
-#if defined(PANDORA) || defined(ANDROIDSDL)
-    snprintf((char*)buffer, 255, "systemclock=%d\n",5);   // mainMenu_throttle never changes -> removed
-#else
-    snprintf((char*)buffer, 255, "systemclock=%d\n",mainMenu_throttle);
-#endif
-    fputs(buffer,f);
-#if defined(PANDORA) || defined(ANDROIDSDL)
-    snprintf((char*)buffer, 255, "syncthreshold=%d\n",2); // timeslice_mode never changes -> removed
-#else
-    snprintf((char*)buffer, 255, "syncthreshold=%d\n",timeslice_mode);
-#endif
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "frameskip=%d\n",mainMenu_frameskip);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "vkbdlanguage=%d\n",mainMenu_vkbdLanguage);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "vkbdstyle=%d\n",mainMenu_vkbdStyle);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "vkbdtransparency=%d\n",mainMenu_vkbdTransparency);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "vkbdposition=%d\n",mainMenu_vkbdPosition);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "sound=%d\n",mainMenu_sound + mainMenu_soundStereo * 10);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "soundstereosep=%d\n",mainMenu_soundStereoSep);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "soundrate=%d\n",sound_rate);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "autosave=%d\n",mainMenu_autosave);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "libraryautoscan=%d\n",mainMenu_libraryAutoScan);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "gp2xclock=%d\n",gp2xClockSpeed);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "joyconf=%d\n",mainMenu_joyConf + (mainMenu_joyPort << 4));
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "autofireRate=%d\n",mainMenu_autofireRate);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "autofire=%d\n",mainMenu_autofire);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "autofireMode=%d\n",mainMenu_autofireMode);
-    fputs(buffer,f);
-#if defined(__PSP2__) || defined(__SWITCH__)
-    snprintf((char*)buffer, 255, "whdload_args=%s\n",mainMenu_whdload_args);
-    fputs(buffer,f);
-    for (int i = 0; i < 4; i++) {
-        snprintf((char*)buffer, 255, "floppyWriteProtect%d=%d\n", i, mainMenu_floppyWriteProtect[i]);
-        fputs(buffer, f);
-    }
-    snprintf((char*)buffer, 255, "cycleExact=%d\n", mainMenu_cycleExact);
+    snprintf(buffer, sizeof(buffer), "shader=%d\n", mainMenu_shader);
+    fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "leftstickmouse=%d\n", mainMenu_leftStickMouse);
+    fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "touchcontrols=%d\n", mainMenu_touchControls);
+    fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "deadzone=%d\n", mainMenu_deadZone);
     fputs(buffer, f);
 #endif
-    snprintf((char*)buffer, 255, "customAutofireButton=%d\n",mainMenu_customAutofireButton);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "stylusOffset=%d\n",mainMenu_stylusOffset);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "tapDelay=%d\n",mainMenu_tapDelay);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "scanlines=%d\n",mainMenu_scanlines);
-    fputs(buffer,f);
+    snprintf(buffer, sizeof(buffer), "showstatus=%d\n", mainMenu_showStatus);
+    fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "background=%d\n", mainMenu_background);
+    fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "font=%d\n", mainMenu_font);
+    fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "mousemultiplier=%d\n", mainMenu_mouseMultiplier);
+    fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "mouseemulation=%d\n", mainMenu_mouseEmulation);
+    fputs(buffer, f);
 #if defined(PANDORA) || defined(ANDROIDSDL)
-    snprintf((char*)buffer, 255, "ham=%d\n",1);
+    snprintf(buffer, sizeof(buffer), "systemclock=%d\n", 5);
+    fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "syncthreshold=%d\n", 2);
+    fputs(buffer, f);
 #else
-    snprintf((char*)buffer, 255, "ham=%d\n",mainMenu_ham);
+    snprintf(buffer, sizeof(buffer), "systemclock=%d\n", mainMenu_throttle);
+    fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "syncthreshold=%d\n", timeslice_mode);
+    fputs(buffer, f);
 #endif
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "enableScreenshots=%d\n",mainMenu_enableScreenshots);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "floppyspeed=%d\n",mainMenu_floppyspeed);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "drives=%d\n",nr_drives);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "videomode=%d\n",mainMenu_ntsc);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "mainMenu_cpuSpeed=%d\n",mainMenu_cpuSpeed);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "presetModeId=%d\n",presetModeId);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "moveX=%d\n",moveX);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "moveY=%d\n",moveY);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "displayedLines=%d\n",mainMenu_displayedLines);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "screenWidth=%d\n",screenWidth);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "cutLeft=%d\n",mainMenu_cutLeft);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "cutRight=%d\n",mainMenu_cutRight);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "customControls=%d\n",mainMenu_customControls);
-    fputs(buffer,f);
-#if !defined(__PSP2__) && !defined(__SWITCH__)    
-    snprintf((char*)buffer, 255, "custom_dpad=%d\n",mainMenu_custom_dpad[0]);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "custom_up=%d\n",mainMenu_custom_up[0]);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "custom_down=%d\n",mainMenu_custom_down[0]);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "custom_left=%d\n",mainMenu_custom_left[0]);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "custom_right=%d\n",mainMenu_custom_right[0]);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "custom_A=%d\n",mainMenu_custom_A[0]);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "custom_B=%d\n",mainMenu_custom_B[0]);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "custom_X=%d\n",mainMenu_custom_X[0]);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "custom_Y=%d\n",mainMenu_custom_Y[0]);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "custom_L=%d\n",mainMenu_custom_L[0]);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "custom_R=%d\n",mainMenu_custom_R[0]);
-    fputs(buffer,f);
+    snprintf(buffer, sizeof(buffer), "frameskip=%d\n", mainMenu_frameskip);
+    fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "vkbdlanguage=%d\n", mainMenu_vkbdLanguage);
+    fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "vkbdstyle=%d\n", mainMenu_vkbdStyle);
+    fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "vkbdtransparency=%d\n", mainMenu_vkbdTransparency);
+    fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "vkbdposition=%d\n", mainMenu_vkbdPosition);
+    fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "sound=%d\n", mainMenu_sound + mainMenu_soundStereo * 10);
+    fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "soundstereosep=%d\n", mainMenu_soundStereoSep);
+    fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "soundrate=%d\n", sound_rate);
+    fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "autosave=%d\n", mainMenu_autosave);
+    fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "libraryautoscan=%d\n", mainMenu_libraryAutoScan);
+    fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "gp2xclock=%d\n", gp2xClockSpeed);
+    fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "joyconf=%d\n", mainMenu_joyConf + (mainMenu_joyPort << 4));
+    fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "autofireRate=%d\n", mainMenu_autofireRate);
+    fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "autofire=%d\n", mainMenu_autofire);
+    fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "autofireMode=%d\n", mainMenu_autofireMode);
+    fputs(buffer, f);
+#if defined(__PSP2__) || defined(__SWITCH__)
+    snprintf(buffer, sizeof(buffer), "whdload_args=%s\n", mainMenu_whdload_args);
+    fputs(buffer, f);
+    for (int i = 0; i < 4; i++) {
+        snprintf(buffer, sizeof(buffer), "floppyWriteProtect%d=%d\n", i, mainMenu_floppyWriteProtect[i]);
+        fputs(buffer, f);
+    }
+    snprintf(buffer, sizeof(buffer), "cycleExact=%d\n", mainMenu_cycleExact);
+    fputs(buffer, f);
+#endif
+    snprintf(buffer, sizeof(buffer), "customAutofireButton=%d\n", mainMenu_customAutofireButton);
+    fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "stylusOffset=%d\n", mainMenu_stylusOffset);
+    fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "tapDelay=%d\n", mainMenu_tapDelay);
+    fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "scanlines=%d\n", mainMenu_scanlines);
+    fputs(buffer, f);
+#if defined(PANDORA) || defined(ANDROIDSDL)
+    snprintf(buffer, sizeof(buffer), "ham=%d\n", 1);
 #else
-	snprintf((char*)buffer, 255, "custom_controlSet=%d\n",mainMenu_custom_controlSet);
-	fputs(buffer,f);
-	for (int i=0; i<MAX_NUM_CONTROLLERS; i++)
-	{
-		for (int j=0; j<MAX_NUM_CUSTOM_PRESETS; j++)
-		{
-			snprintf((char*)buffer, 255, "custom%d_up_Ply%d=%d\n",j+1,i,mainMenu_customPreset_up[j][i]);
-			fputs(buffer,f);
-			snprintf((char*)buffer, 255, "custom%d_down_Ply%d=%d\n",j+1,i,mainMenu_customPreset_down[j][i]);
-			fputs(buffer,f);
-			snprintf((char*)buffer, 255, "custom%d_left_Ply%d=%d\n",j+1,i,mainMenu_customPreset_left[j][i]);
-			fputs(buffer,f);
-			snprintf((char*)buffer, 255, "custom%d_right_Ply%d=%d\n",j+1,i,mainMenu_customPreset_right[j][i]);
-			fputs(buffer,f);
-			snprintf((char*)buffer, 255, "custom%d_stickup_Ply%d=%d\n",j+1,i,mainMenu_customPreset_stickup[j][i]);
-			fputs(buffer,f);
-			snprintf((char*)buffer, 255, "custom%d_stickdown_Ply%d=%d\n",j+1,i,mainMenu_customPreset_stickdown[j][i]);
-			fputs(buffer,f);
-			snprintf((char*)buffer, 255, "custom%d_stickleft_Ply%d=%d\n",j+1,i,mainMenu_customPreset_stickleft[j][i]);
-			fputs(buffer,f);
-			snprintf((char*)buffer, 255, "custom%d_stickright_Ply%d=%d\n",j+1,i,mainMenu_customPreset_stickright[j][i]);
-			fputs(buffer,f);
-			snprintf((char*)buffer, 255, "custom%d_A_Ply%d=%d\n",j+1,i,mainMenu_customPreset_A[j][i]);
-			fputs(buffer,f);
-			snprintf((char*)buffer, 255, "custom%d_B_Ply%d=%d\n",j+1,i,mainMenu_customPreset_B[j][i]);
-			fputs(buffer,f);
-			snprintf((char*)buffer, 255, "custom%d_X_Ply%d=%d\n",j+1,i,mainMenu_customPreset_X[j][i]);
-			fputs(buffer,f);
-			snprintf((char*)buffer, 255, "custom%d_Y_Ply%d=%d\n",j+1,i,mainMenu_customPreset_Y[j][i]);
-			fputs(buffer,f);
-			snprintf((char*)buffer, 255, "custom%d_L_Ply%d=%d\n",j+1,i,mainMenu_customPreset_L[j][i]);
-			fputs(buffer,f);
-			snprintf((char*)buffer, 255, "custom%d_R_Ply%d=%d\n",j+1,i,mainMenu_customPreset_R[j][i]);
-			fputs(buffer,f);
+    snprintf(buffer, sizeof(buffer), "ham=%d\n", mainMenu_ham);
+#endif
+    fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "enableScreenshots=%d\n", mainMenu_enableScreenshots);
+    fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "floppyspeed=%d\n", mainMenu_floppyspeed);
+    fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "drives=%d\n", mainMenu_drives);
+    fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "videomode=%d\n", mainMenu_ntsc);
+    fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "mainMenu_cpuSpeed=%d\n", mainMenu_cpuSpeed);
+    fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "presetModeId=%d\n", presetModeId);
+    fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "moveX=%d\n", moveX);
+    fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "moveY=%d\n", moveY);
+    fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "displayedLines=%d\n", mainMenu_displayedLines);
+    fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "screenWidth=%d\n", screenWidth);
+    fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "cutLeft=%d\n", mainMenu_cutLeft);
+    fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "cutRight=%d\n", mainMenu_cutRight);
+    fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "customControls=%d\n", mainMenu_customControls);
+    fputs(buffer, f);
+#if !defined(__PSP2__) && !defined(__SWITCH__)
+    snprintf(buffer, sizeof(buffer), "custom_dpad=%d\n", mainMenu_custom_dpad);
+    fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "custom_up=%d\n", mainMenu_custom_up[0]);
+    fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "custom_down=%d\n", mainMenu_custom_down[0]);
+    fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "custom_left=%d\n", mainMenu_custom_left[0]);
+    fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "custom_right=%d\n", mainMenu_custom_right[0]);
+    fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "custom_A=%d\n", mainMenu_custom_A[0]);
+    fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "custom_B=%d\n", mainMenu_custom_B[0]);
+    fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "custom_X=%d\n", mainMenu_custom_X[0]);
+    fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "custom_Y=%d\n", mainMenu_custom_Y[0]);
+    fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "custom_L=%d\n", mainMenu_custom_L[0]);
+    fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "custom_R=%d\n", mainMenu_custom_R[0]);
+    fputs(buffer, f);
+#else
+    snprintf(buffer, sizeof(buffer), "custom_controlSet=%d\n", mainMenu_custom_controlSet);
+    fputs(buffer, f);
+    for (int i = 0; i < MAX_NUM_CONTROLLERS; i++) {
+        for (int j = 0; j < MAX_NUM_CUSTOM_PRESETS; j++) {
+            snprintf(buffer, sizeof(buffer), "custom%d_up_Ply%d=%d\n", j + 1, i, mainMenu_customPreset_up[j][i]); fputs(buffer, f);
+            snprintf(buffer, sizeof(buffer), "custom%d_down_Ply%d=%d\n", j + 1, i, mainMenu_customPreset_down[j][i]); fputs(buffer, f);
+            snprintf(buffer, sizeof(buffer), "custom%d_left_Ply%d=%d\n", j + 1, i, mainMenu_customPreset_left[j][i]); fputs(buffer, f);
+            snprintf(buffer, sizeof(buffer), "custom%d_right_Ply%d=%d\n", j + 1, i, mainMenu_customPreset_right[j][i]); fputs(buffer, f);
+            snprintf(buffer, sizeof(buffer), "custom%d_stickup_Ply%d=%d\n", j + 1, i, mainMenu_customPreset_stickup[j][i]); fputs(buffer, f);
+            snprintf(buffer, sizeof(buffer), "custom%d_stickdown_Ply%d=%d\n", j + 1, i, mainMenu_customPreset_stickdown[j][i]); fputs(buffer, f);
+            snprintf(buffer, sizeof(buffer), "custom%d_stickleft_Ply%d=%d\n", j + 1, i, mainMenu_customPreset_stickleft[j][i]); fputs(buffer, f);
+            snprintf(buffer, sizeof(buffer), "custom%d_stickright_Ply%d=%d\n", j + 1, i, mainMenu_customPreset_stickright[j][i]); fputs(buffer, f);
+            snprintf(buffer, sizeof(buffer), "custom%d_A_Ply%d=%d\n", j + 1, i, mainMenu_customPreset_A[j][i]); fputs(buffer, f);
+            snprintf(buffer, sizeof(buffer), "custom%d_B_Ply%d=%d\n", j + 1, i, mainMenu_customPreset_B[j][i]); fputs(buffer, f);
+            snprintf(buffer, sizeof(buffer), "custom%d_X_Ply%d=%d\n", j + 1, i, mainMenu_customPreset_X[j][i]); fputs(buffer, f);
+            snprintf(buffer, sizeof(buffer), "custom%d_Y_Ply%d=%d\n", j + 1, i, mainMenu_customPreset_Y[j][i]); fputs(buffer, f);
+            snprintf(buffer, sizeof(buffer), "custom%d_L_Ply%d=%d\n", j + 1, i, mainMenu_customPreset_L[j][i]); fputs(buffer, f);
+            snprintf(buffer, sizeof(buffer), "custom%d_R_Ply%d=%d\n", j + 1, i, mainMenu_customPreset_R[j][i]); fputs(buffer, f);
 #ifdef __SWITCH__
-			snprintf((char*)buffer, 255, "custom%d_L2_Ply%d=%d\n",j+1,i,mainMenu_customPreset_L2[j][i]);
-			fputs(buffer,f);
-			snprintf((char*)buffer, 255, "custom%d_R2_Ply%d=%d\n",j+1,i,mainMenu_customPreset_R2[j][i]);
-			fputs(buffer,f);
-			snprintf((char*)buffer, 255, "custom%d_L3_Ply%d=%d\n",j+1,i,mainMenu_customPreset_L3[j][i]);
-			fputs(buffer,f);
-			snprintf((char*)buffer, 255, "custom%d_R3_Ply%d=%d\n",j+1,i,mainMenu_customPreset_R3[j][i]);
-			fputs(buffer,f);
+            snprintf(buffer, sizeof(buffer), "custom%d_L2_Ply%d=%d\n", j + 1, i, mainMenu_customPreset_L2[j][i]); fputs(buffer, f);
+            snprintf(buffer, sizeof(buffer), "custom%d_R2_Ply%d=%d\n", j + 1, i, mainMenu_customPreset_R2[j][i]); fputs(buffer, f);
+            snprintf(buffer, sizeof(buffer), "custom%d_L3_Ply%d=%d\n", j + 1, i, mainMenu_customPreset_L3[j][i]); fputs(buffer, f);
+            snprintf(buffer, sizeof(buffer), "custom%d_R3_Ply%d=%d\n", j + 1, i, mainMenu_customPreset_R3[j][i]); fputs(buffer, f);
 #endif
-		}
-	}
+        }
+    }
 #endif
-    snprintf((char*)buffer, 255, "cpu=%d\n",mainMenu_CPU_model);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "chipset=%d\n",mainMenu_chipset);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "spritecollisions=%d\n",mainMenu_spriteCollisions);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "cpuspeed=%d\n",-mainMenu_CPU_speed);
-    fputs(buffer,f);
+    snprintf(buffer, sizeof(buffer), "cpu=%d\n", mainMenu_CPU_model);
+    fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "chipset=%d\n", mainMenu_chipset);
+    fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "spritecollisions=%d\n", mainMenu_spriteCollisions);
+    fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "cpuspeed=%d\n", -mainMenu_CPU_speed);
+    fputs(buffer, f);
 
-    char namebuffer[256];
-    if (uae4all_image_file0[0]) {
-        strcpy(namebuffer,uae4all_image_file0);
-        replace (namebuffer,'|',' ');
-        snprintf((char*)buffer, 255, "df0=%s\n",namebuffer);
-        fputs(buffer,f);
-    } else {
-        fputs("df0=\n",f);
+    const char *df_files[4] = { uae4all_image_file0, uae4all_image_file1, uae4all_image_file2, uae4all_image_file3 };
+    for (int i = 0; i < 4; i++) {
+        if (df_files[i][0] && (i == 0 || mainMenu_drives > i)) {
+            char namebuffer[256];
+            copy_escaped_path(namebuffer, sizeof(namebuffer), df_files[i], ' ', '|');
+            snprintf(buffer, sizeof(buffer), "df%d=%s\n", i, namebuffer);
+            fputs(buffer, f);
+        } else {
+            snprintf(buffer, sizeof(buffer), "df%d=\n", i);
+            fputs(buffer, f);
+        }
     }
-    if (uae4all_image_file1[0] && nr_drives > 1) {
-        strcpy(namebuffer,uae4all_image_file1);
-        replace (namebuffer,'|',' ');
-        snprintf((char*)buffer, 255, "df1=%s\n",namebuffer);
-        fputs(buffer,f);
-    } else {
-        fputs("df1=\n",f);
+
+    snprintf(buffer, sizeof(buffer), "script=%d\n", mainMenu_enableScripts);
+    fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "screenshot=%d\n", mainMenu_enableScreenshots);
+    fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "skipintro=%d\n", skipintro);
+    fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "boot_hd=%d\n", mainMenu_bootHD);
+    fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "hard_disk_dir=%s\n", uae4all_hard_dir[0] ? uae4all_hard_dir : "*");
+    fputs(buffer, f);
+
+    const char *hdf_files[4] = { uae4all_hard_file0, uae4all_hard_file1, uae4all_hard_file2, uae4all_hard_file3 };
+    for (int i = 0; i < 4; i++) {
+        snprintf(buffer, sizeof(buffer), "hard_disk_file%d=%s\n", i, hdf_files[i][0] ? hdf_files[i] : "*");
+        fputs(buffer, f);
     }
-    if (uae4all_image_file2[0] && nr_drives > 2) {
-        strcpy(namebuffer,uae4all_image_file2);
-        replace (namebuffer,'|',' ');
-        snprintf((char*)buffer, 255, "df2=%s\n",namebuffer);
-        fputs(buffer,f);
-    } else {
-            fputs("df2=\n",f);
-    }
-    if (uae4all_image_file3[0] && nr_drives > 3) {
-        strcpy(namebuffer,uae4all_image_file3);
-        replace (namebuffer,'|',' ');
-        snprintf((char*)buffer, 255, "df3=%s\n",namebuffer);
-        fputs(buffer,f);
-    } else {
-            fputs("df3=\n",f);
-    }
-    snprintf((char*)buffer, 255, "script=%d\n",mainMenu_enableScripts);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "screenshot=%d\n",mainMenu_enableScreenshots);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "skipintro=%d\n",skipintro);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "boot_hd=%d\n",mainMenu_bootHD);
-    fputs(buffer,f);
-    if (uae4all_hard_dir[0] == '\0')
-        snprintf((char*)buffer, 255, "hard_disk_dir=%s\n","*");
-    else
-        snprintf((char*)buffer, 255, "hard_disk_dir=%s\n",uae4all_hard_dir);
-    fputs(buffer,f);
-    //HDF0
-    if (uae4all_hard_file0[0] == '\0')
-        snprintf((char*)buffer, 255, "hard_disk_file0=%s\n","*");
-    else
-        snprintf((char*)buffer, 255, "hard_disk_file0=%s\n",uae4all_hard_file0);
-    fputs(buffer,f);
-    //HDF1
-    if (uae4all_hard_file1[0] == '\0')
-        snprintf((char*)buffer, 255, "hard_disk_file1=%s\n","*");
-    else
-        snprintf((char*)buffer, 255, "hard_disk_file1=%s\n",uae4all_hard_file1);
-    fputs(buffer,f);
-    //HDF2
-    if (uae4all_hard_file2[0] == '\0')
-        snprintf((char*)buffer, 255, "hard_disk_file2=%s\n","*");
-    else
-        snprintf((char*)buffer, 255, "hard_disk_file2=%s\n",uae4all_hard_file2);
-    fputs(buffer,f);
-    //HDF3
-    if (uae4all_hard_file3[0] == '\0')
-        snprintf((char*)buffer, 255, "hard_disk_file3=%s\n","*");
-    else
-        snprintf((char*)buffer, 255, "hard_disk_file3=%s\n",uae4all_hard_file3);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "hard_disk_file_ro=%d,%d,%d,%d\n",
+
+    snprintf(buffer, sizeof(buffer), "hard_disk_file_ro=%d,%d,%d,%d\n",
              uae4all_hard_file_ro[0], uae4all_hard_file_ro[1],
              uae4all_hard_file_ro[2], uae4all_hard_file_ro[3]);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "chipmemory=%d\n",mainMenu_chipMemory);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "slowmemory=%d\n",mainMenu_slowMemory);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "fastmemory=%d\n",mainMenu_fastMemory);
-    fputs(buffer,f);
+    fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "chipmemory=%d\n", mainMenu_chipMemory);
+    fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "slowmemory=%d\n", mainMenu_slowMemory);
+    fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "fastmemory=%d\n", mainMenu_fastMemory);
+    fputs(buffer, f);
 #ifdef ANDROIDSDL
-    snprintf((char*)buffer, 255, "onscreen=%d\n",mainMenu_onScreen);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "onScreen_textinput=%d\n",mainMenu_onScreen_textinput);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "onScreen_dpad=%d\n",mainMenu_onScreen_dpad);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "onScreen_button1=%d\n",mainMenu_onScreen_button1);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "onScreen_button2=%d\n",mainMenu_onScreen_button2);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "onScreen_button3=%d\n",mainMenu_onScreen_button3);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "onScreen_button4=%d\n",mainMenu_onScreen_button4);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "onScreen_button5=%d\n",mainMenu_onScreen_button5);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "onScreen_button6=%d\n",mainMenu_onScreen_button6);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "custom_position=%d\n",mainMenu_custom_position);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "pos_x_textinput=%d\n",mainMenu_pos_x_textinput);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "pos_y_textinput=%d\n",mainMenu_pos_y_textinput);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "pos_x_dpad=%d\n",mainMenu_pos_x_dpad);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "pos_y_dpad=%d\n",mainMenu_pos_y_dpad);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "pos_x_button1=%d\n",mainMenu_pos_x_button1);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "pos_y_button1=%d\n",mainMenu_pos_y_button1);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "pos_x_button2=%d\n",mainMenu_pos_x_button2);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "pos_y_button2=%d\n",mainMenu_pos_y_button2);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "pos_x_button3=%d\n",mainMenu_pos_x_button3);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "pos_y_button3=%d\n",mainMenu_pos_y_button3);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "pos_x_button4=%d\n",mainMenu_pos_x_button4);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "pos_y_button4=%d\n",mainMenu_pos_y_button4);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "pos_x_button5=%d\n",mainMenu_pos_x_button5);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "pos_y_button5=%d\n",mainMenu_pos_y_button5);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "pos_x_button6=%d\n",mainMenu_pos_x_button6);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "pos_y_button6=%d\n",mainMenu_pos_y_button6);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "quick_switch=%d\n",mainMenu_quickSwitch);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "FloatingJoystick=%d\n",mainMenu_FloatingJoystick);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "button_size=%f\n",mainMenu_button_size);
-    fputs(buffer,f);
+    snprintf(buffer, sizeof(buffer), "onscreen=%d\n", mainMenu_onScreen); fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "onScreen_textinput=%d\n", mainMenu_onScreen_textinput); fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "onScreen_dpad=%d\n", mainMenu_onScreen_dpad); fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "onScreen_button1=%d\n", mainMenu_onScreen_button1); fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "onScreen_button2=%d\n", mainMenu_onScreen_button2); fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "onScreen_button3=%d\n", mainMenu_onScreen_button3); fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "onScreen_button4=%d\n", mainMenu_onScreen_button4); fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "onScreen_button5=%d\n", mainMenu_onScreen_button5); fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "onScreen_button6=%d\n", mainMenu_onScreen_button6); fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "custom_position=%d\n", mainMenu_custom_position); fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "pos_x_textinput=%d\n", mainMenu_pos_x_textinput); fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "pos_y_textinput=%d\n", mainMenu_pos_y_textinput); fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "pos_x_dpad=%d\n", mainMenu_pos_x_dpad); fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "pos_y_dpad=%d\n", mainMenu_pos_y_dpad); fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "pos_x_button1=%d\n", mainMenu_pos_x_button1); fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "pos_y_button1=%d\n", mainMenu_pos_y_button1); fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "pos_x_button2=%d\n", mainMenu_pos_x_button2); fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "pos_y_button2=%d\n", mainMenu_pos_y_button2); fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "pos_x_button3=%d\n", mainMenu_pos_x_button3); fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "pos_y_button3=%d\n", mainMenu_pos_y_button3); fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "pos_x_button4=%d\n", mainMenu_pos_x_button4); fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "pos_y_button4=%d\n", mainMenu_pos_y_button4); fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "pos_x_button5=%d\n", mainMenu_pos_x_button5); fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "pos_y_button5=%d\n", mainMenu_pos_y_button5); fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "pos_x_button6=%d\n", mainMenu_pos_x_button6); fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "pos_y_button6=%d\n", mainMenu_pos_y_button6); fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "quick_switch=%d\n", mainMenu_quickSwitch); fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "FloatingJoystick=%d\n", mainMenu_FloatingJoystick); fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "button_size=%f\n", mainMenu_button_size); fputs(buffer, f);
 #endif
 #if defined(ANDROIDSDL) || defined(AROS)
-	snprintf((char*)buffer, 255, "VSync=%d\n",mainMenu_vsync);
- 	fputs(buffer,f);
+    snprintf(buffer, sizeof(buffer), "VSync=%d\n", mainMenu_vsync);
+    fputs(buffer, f);
 #endif
 
-    strcpy(namebuffer,custom_kickrom);
-    replace (namebuffer,'|',' ');
-    snprintf((char*)buffer, 255, "custom_kickrom=%s\n",namebuffer);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "useSavesFolder=%d\n",mainMenu_useSavesFolder);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "footerSize=%d\n",mainMenu_footerSize);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "screenOffsetY=%d\n",mainMenu_screenOffsetY);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "screenOffsetX=%d\n",mainMenu_screenOffsetX);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "autoCrop=%d\n",mainMenu_autoCrop);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "displayAuto=%d\n",mainMenu_displayAuto);
-    fputs(buffer,f);
+    {
+        char kick_buf[256];
+        copy_escaped_path(kick_buf, sizeof(kick_buf), custom_kickrom, ' ', '|');
+        snprintf(buffer, sizeof(buffer), "custom_kickrom=%s\n", kick_buf);
+        fputs(buffer, f);
+    }
+    snprintf(buffer, sizeof(buffer), "useSavesFolder=%d\n", mainMenu_useSavesFolder);
+    fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "footerSize=%d\n", mainMenu_footerSize);
+    fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "screenOffsetY=%d\n", mainMenu_screenOffsetY);
+    fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "screenOffsetX=%d\n", mainMenu_screenOffsetX);
+    fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "autoCrop=%d\n", mainMenu_autoCrop);
+    fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "displayAuto=%d\n", mainMenu_displayAuto);
+    fputs(buffer, f);
 #ifdef __SWITCH__
-    snprintf((char*)buffer, 255, "swapAB=%d\n",mainMenu_swapAB);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "singleJoycons=%d\n",mainMenu_singleJoycons);
-    fputs(buffer,f);
+    snprintf(buffer, sizeof(buffer), "swapAB=%d\n", mainMenu_swapAB);
+    fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "singleJoycons=%d\n", mainMenu_singleJoycons);
+    fputs(buffer, f);
 #endif
 #ifdef __PSP2__
-    snprintf((char*)buffer, 255, "cdimage=%s\n", current_cd_image);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "diskSoundVolume=%d\n", mainMenu_diskSoundVolume);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "diskSoundVolumeConfigured=1\n");
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "autoEjectFloppy=%d\n", mainMenu_autoEjectFloppy);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "midiSynth=%d\n", mainMenu_midiSynth);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "pinballMode=%d\n", mainMenu_pinballMode);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "vitaCpuProfile=%d\n", mainMenu_vitaCpuProfile);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "autoLoadRemap=%d\n", mainMenu_autoLoadRemap);
-    fputs(buffer,f);
-    snprintf((char*)buffer, 255, "rightStickAction=%d\n", mainMenu_rightStickAction);
-    fputs(buffer,f);
+    snprintf(buffer, sizeof(buffer), "cdimage=%s\n", current_cd_image);
+    fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "diskSoundVolume=%d\n", mainMenu_diskSoundVolume);
+    fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "diskSoundVolumeConfigured=1\n");
+    fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "autoEjectFloppy=%d\n", mainMenu_autoEjectFloppy);
+    fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "midiSynth=%d\n", mainMenu_midiSynth);
+    fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "pinballMode=%d\n", mainMenu_pinballMode);
+    fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "vitaCpuProfile=%d\n", mainMenu_vitaCpuProfile);
+    fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "autoLoadRemap=%d\n", mainMenu_autoLoadRemap);
+    fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "rightStickAction=%d\n", mainMenu_rightStickAction);
+    fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "cd32Remap=%d\n", mainMenu_cd32Remap);
+    fputs(buffer, f);
+    for (int i = 0; i < 7; i++) {
+        snprintf(buffer, sizeof(buffer), "cd32Map%d=%d\n", i, mainMenu_cd32Map[i]);
+        fputs(buffer, f);
+    }
+    vita_mark_config_preserved();
 #endif
     fclose(f);
     return 1;
@@ -1751,488 +1846,422 @@ int saveconfig(int general)
 
 void loadconfig(int general)
 {
-// general == 0 (default): loading disk specific config after inserting floppy #1 
-// general == 1: first time, loading general config
-// general == 2: loading hdf-file-specific config after inserting hdf file #1
-// general == 3: loading config from guichan (unused)
-// general == 4: loading hd-dir-specific config after selecting hd dir
-// general == 5: loading general config via the load config... filerequester option on main menu 
-
     char path[300];
+    const char *base_dir = get_config_base_dir();
 
-    if(general == 1) {
-        snprintf(path, 300, "%s/conf/adfdir.conf", launchDir);
-        FILE *f1=fopen(path,"rt");
-        if(!f1) {
-            printf ("No config file %s!\n",path);
-            strcpy(currentDir, launchDir);
+    if (general == 1) {
+        snprintf(path, sizeof(path), "%s/conf/adfdir.conf", base_dir);
+        FILE *f1 = fopen(path, "rt");
+        if (!f1) {
+            strcpy(currentDir, base_dir);
 #ifdef ANDROIDSDL
-            char *dirname="../../com.cloanto.amigaforever.essentials/files/adf/";
+            char *dirname = "../../com.cloanto.amigaforever.essentials/files/adf/";
             struct stat statbuf;
-            stat (dirname, &statbuf);
+            stat(dirname, &statbuf);
             if ((statbuf.st_mode & S_IFMT) == S_IFDIR)
                 strcat(currentDir, "/../../com.cloanto.amigaforever.essentials/files/adf");
             else
 #endif
                 strcat(currentDir, "/roms/");
         } else {
-            fscanf(f1,"path=%299s\n", currentDir);
+            char dirline[320];
+            if (fgets(dirline, sizeof(dirline), f1)) {
+                size_t len = strcspn(dirline, "\r\n");
+                dirline[len] = '\0';
+                if (strncmp(dirline, "path=", 5) == 0 && dirline[5] != '\0')
+                    snprintf(currentDir, sizeof(currentDir), "%s", dirline + 5);
+            }
             fclose(f1);
-            printf("adfdir loaded. currentDir=%s\n", currentDir);
         }
     }
 
-    if (general == 1)
-        if (config_load_filename[0] != 0) {
-            // custom config was specified as command line argument 
-            snprintf(path, 300, "%s",config_load_filename);
-        }
-        else {
-            snprintf(path, 300, "%s/conf/uaeconfig.conf", launchDir);
-        }
-    else if (general == 3)
-        snprintf(path, 300, config_filename, launchDir);
-    else if(general == 0)
-        create_configfilename(path, uae4all_image_file0, 0);
-    else if (general == 2) {
-        path[0] = '\0';
-        if(uae4all_hard_file0[0] != '\0')
-            create_configfilename(path, uae4all_hard_file0, 0);
-        if(path[0] == '\0')
-            return;
-    }
-    else if (general == 4) {
-        path[0] = '\0';
-        if(uae4all_hard_dir[0] != '\0')
-            create_configfilename(path, uae4all_hard_dir, 1);
-        if(path[0] == '\0')
-            return;
-    }
-    else if (general == 5) {
-        snprintf(path, 300, config_load_filename);
-    }
+    if (!resolve_media_config_path(general, path, sizeof(path), 0))
+        return;
 
-    FILE *f=fopen(path,"rt");
-    if (!f) {
-        printf ("No config file %s!\n",path);
-    } else {
-        // Set everthing to default and clear HD settings
+    FILE *f = fopen(path, "rt");
+    if (f) {
         SetDefaultMenuSettings(general);
 
-        char filebuffer[256];
-#if defined(PANDORA) || defined(ANDROIDSDL)
-        int dummy;
-#endif
-        fscanf(f,"kickstart=%d\n",&kickstart);
-#if defined(PANDORA) || defined(ANDROIDSDL)
-        fscanf(f,"scaling=%d\n",&dummy);
-#else
-        fscanf(f,"scaling=%d\n",&mainMenu_enableHWscaling);
-#endif
+        char line[640];
 #if defined(__PSP2__) || defined(__SWITCH__)
-        fscanf(f,"shader=%d\n",&mainMenu_shader);
-#if defined(__SWITCH__)
+        int legacy_custom_set = 0;
+#endif
+#ifdef __PSP2__
+        char loaded_cd_path[256] = "";
+        int has_cd_key = 0;
+        int disk_sound_volume_configured = 0;
+#endif
+        int had_boot_hd_key = 0;
+
+        while (fgets(line, sizeof(line), f)) {
+            size_t len = strcspn(line, "\r\n");
+            line[len] = '\0';
+            if (line[0] == '\0' || line[0] == '#')
+                continue;
+
+            char *eq = strchr(line, '=');
+            if (!eq) {
+#if defined(__PSP2__) || defined(__SWITCH__)
+                int set_id = 0;
+                if (sscanf(line, "custom%d", &set_id) == 1 && set_id >= 1 && set_id <= MAX_NUM_CUSTOM_PRESETS)
+                    legacy_custom_set = set_id;
+#endif
+                continue;
+            }
+
+            *eq = '\0';
+            const char *key = line;
+            char *val = eq + 1;
+            int ival = atoi(val);
+
+            if (strcmp(key, "kickstart") == 0) {
+                if (ival >= 0 && ival < KICKSTART_ROM_COUNT)
+                    kickstart = ival;
+            } else if (strcmp(key, "scaling") == 0) {
+#if !defined(PANDORA) && !defined(ANDROIDSDL)
+                mainMenu_enableHWscaling = ival;
+#endif
+            } else if (strcmp(key, "shader") == 0) {
+#if defined(__PSP2__) || defined(__SWITCH__)
+                mainMenu_shader = ival;
+#endif
+            } else if (strcmp(key, "leftstickmouse") == 0) {
+#if defined(__PSP2__) || defined(__SWITCH__)
+                mainMenu_leftStickMouse = ival;
+#endif
+            } else if (strcmp(key, "touchcontrols") == 0) {
+#if defined(__PSP2__) || defined(__SWITCH__)
+                mainMenu_touchControls = ival;
+#endif
+            } else if (strcmp(key, "deadzone") == 0) {
+#if defined(__PSP2__) || defined(__SWITCH__)
+                mainMenu_deadZone = ival;
+#endif
+            } else if (strcmp(key, "showstatus") == 0) {
+                mainMenu_showStatus = ival;
+            } else if (strcmp(key, "background") == 0) {
+                mainMenu_background = ival;
+            } else if (strcmp(key, "font") == 0) {
+                mainMenu_font = ival;
+            } else if (strcmp(key, "mousemultiplier") == 0) {
+                mainMenu_mouseMultiplier = ival;
+                if (mainMenu_mouseMultiplier < 10) {
+                    if (mainMenu_mouseMultiplier == 1 || mainMenu_mouseMultiplier == 2 || mainMenu_mouseMultiplier == 4)
+                        mainMenu_mouseMultiplier *= 100;
+                    else
+                        mainMenu_mouseMultiplier = DEFAULT_MOUSEMULTIPLIER;
+                }
+            } else if (strcmp(key, "mouseemulation") == 0) {
+                mainMenu_mouseEmulation = ival;
+            } else if (strcmp(key, "systemclock") == 0) {
+#if !defined(PANDORA) && !defined(ANDROIDSDL)
+                mainMenu_throttle = ival;
+#endif
+            } else if (strcmp(key, "syncthreshold") == 0) {
+#if !defined(PANDORA) && !defined(ANDROIDSDL)
+                timeslice_mode = ival;
+#endif
+            } else if (strcmp(key, "frameskip") == 0) {
+                mainMenu_frameskip = ival;
+            } else if (strcmp(key, "vkbdlanguage") == 0) {
+                mainMenu_vkbdLanguage = ival;
+            } else if (strcmp(key, "vkbdstyle") == 0) {
+                mainMenu_vkbdStyle = ival;
+            } else if (strcmp(key, "vkbdtransparency") == 0) {
+                mainMenu_vkbdTransparency = ival;
+            } else if (strcmp(key, "vkbdposition") == 0) {
+                mainMenu_vkbdPosition = ival;
+            } else if (strcmp(key, "sound") == 0) {
+                mainMenu_sound = ival;
+                if (mainMenu_sound >= 10) {
+                    mainMenu_soundStereo = 1;
+                    mainMenu_sound -= 10;
+                } else {
+                    mainMenu_soundStereo = 0;
+                }
+            } else if (strcmp(key, "soundstereosep") == 0) {
+                mainMenu_soundStereoSep = ival;
+            } else if (strcmp(key, "soundrate") == 0) {
+                sound_rate = ival;
+            } else if (strcmp(key, "autosave") == 0) {
+                mainMenu_autosave = ival;
+            } else if (strcmp(key, "libraryautoscan") == 0) {
+                mainMenu_libraryAutoScan = ival ? 1 : 0;
+            } else if (strcmp(key, "gp2xclock") == 0) {
+                gp2xClockSpeed = ival;
+            } else if (strcmp(key, "joyconf") == 0) {
+                mainMenu_joyConf = (ival & 0x0f);
+                mainMenu_joyPort = ((ival >> 4) & 0x0f);
+                if (mainMenu_joyPort == 0)
+                    mainMenu_joyPort = 2;
+            } else if (strcmp(key, "autofireRate") == 0) {
+                mainMenu_autofireRate = ival;
+            } else if (strcmp(key, "autofire") == 0) {
+                mainMenu_autofire = ival;
+            } else if (strcmp(key, "autofireMode") == 0) {
+                mainMenu_autofireMode = ival;
+#if defined(__PSP2__) || defined(__SWITCH__)
+            } else if (strcmp(key, "whdload_args") == 0) {
+                strncpy(mainMenu_whdload_args, val, sizeof(mainMenu_whdload_args) - 1);
+                mainMenu_whdload_args[sizeof(mainMenu_whdload_args) - 1] = '\0';
+            } else if (strncmp(key, "floppyWriteProtect", 18) == 0 && key[18] >= '0' && key[18] <= '3' && key[19] == '\0') {
+                mainMenu_floppyWriteProtect[key[18] - '0'] = ival ? 1 : 0;
+            } else if (strcmp(key, "cycleExact") == 0) {
+                mainMenu_cycleExact = ival ? 1 : 0;
+#endif
+            } else if (strcmp(key, "customAutofireButton") == 0) {
+                mainMenu_customAutofireButton = 0;
+            } else if (strcmp(key, "stylusOffset") == 0) {
+                mainMenu_stylusOffset = ival;
+            } else if (strcmp(key, "tapDelay") == 0) {
+                mainMenu_tapDelay = ival;
+            } else if (strcmp(key, "scanlines") == 0) {
+                mainMenu_scanlines = ival;
+            } else if (strcmp(key, "ham") == 0) {
+#if !defined(PANDORA) && !defined(ANDROIDSDL)
+                mainMenu_ham = ival;
+#endif
+            } else if (strcmp(key, "enableScreenshots") == 0 || strcmp(key, "screenshot") == 0) {
+                mainMenu_enableScreenshots = ival;
+            } else if (strcmp(key, "floppyspeed") == 0) {
+                mainMenu_floppyspeed = ival;
+            } else if (strcmp(key, "drives") == 0) {
+                nr_drives = ival;
+            } else if (strcmp(key, "videomode") == 0) {
+                mainMenu_ntsc = ival;
+            } else if (strcmp(key, "mainMenu_cpuSpeed") == 0) {
+                mainMenu_cpuSpeed = ival;
+            } else if (strcmp(key, "presetModeId") == 0) {
+                presetModeId = ival;
+            } else if (strcmp(key, "moveX") == 0) {
+                moveX = ival;
+            } else if (strcmp(key, "moveY") == 0) {
+                moveY = ival;
+            } else if (strcmp(key, "displayedLines") == 0) {
+                mainMenu_displayedLines = ival;
+            } else if (strcmp(key, "screenWidth") == 0) {
+                screenWidth = ival;
+            } else if (strcmp(key, "cutLeft") == 0) {
+                mainMenu_cutLeft = ival;
+            } else if (strcmp(key, "cutRight") == 0) {
+                mainMenu_cutRight = ival;
+            } else if (strcmp(key, "customControls") == 0) {
+                mainMenu_customControls = ival;
+#if !defined(__PSP2__) && !defined(__SWITCH__)
+            } else if (strcmp(key, "custom_dpad") == 0) { mainMenu_custom_dpad = ival;
+            } else if (strcmp(key, "custom_up") == 0) { mainMenu_custom_up[0] = ival;
+            } else if (strcmp(key, "custom_down") == 0) { mainMenu_custom_down[0] = ival;
+            } else if (strcmp(key, "custom_left") == 0) { mainMenu_custom_left[0] = ival;
+            } else if (strcmp(key, "custom_right") == 0) { mainMenu_custom_right[0] = ival;
+            } else if (strcmp(key, "custom_A") == 0) { mainMenu_custom_A[0] = ival;
+            } else if (strcmp(key, "custom_B") == 0) { mainMenu_custom_B[0] = ival;
+            } else if (strcmp(key, "custom_X") == 0) { mainMenu_custom_X[0] = ival;
+            } else if (strcmp(key, "custom_Y") == 0) { mainMenu_custom_Y[0] = ival;
+            } else if (strcmp(key, "custom_L") == 0) { mainMenu_custom_L[0] = ival;
+            } else if (strcmp(key, "custom_R") == 0) { mainMenu_custom_R[0] = ival;
+#else
+            } else if (strcmp(key, "custom_controlSet") == 0) {
+                mainMenu_custom_controlSet = ival;
+            } else if (parse_custom_preset_kv(key, ival, legacy_custom_set)) {
+#endif
+            } else if (strcmp(key, "cpu") == 0 || strcmp(key, "pu") == 0) {
+                mainMenu_CPU_model = ival;
+            } else if (strcmp(key, "chipset") == 0) {
+                mainMenu_chipset = ival;
+            } else if (strcmp(key, "spritecollisions") == 0) {
+                mainMenu_spriteCollisions = ival;
+            } else if (strcmp(key, "cpuspeed") == 0) {
+                mainMenu_CPU_speed = (ival < 0) ? -ival : ival;
+            } else if (strncmp(key, "df", 2) == 0 && key[2] >= '0' && key[2] <= '3' && key[3] == '\0') {
+                char *df_targets[4] = { uae4all_image_file0, uae4all_image_file1, uae4all_image_file2, uae4all_image_file3 };
+                char *fn_targets[4] = { filename0, filename1, filename2, filename3 };
+                int idx = key[2] - '0';
+                if (val[0] == '\0') {
+                    if (general != 0 || idx > 0 || uae4all_image_file0[0] == '\0') {
+                        memset(df_targets[idx], 0, 256);
+                        memset(fn_targets[idx], 0, 256);
+                    }
+                } else {
+                    copy_escaped_path(df_targets[idx], 256, val, '|', ' ');
+                    extractFileName(df_targets[idx], fn_targets[idx]);
+                }
+            } else if (strcmp(key, "script") == 0) {
+                mainMenu_enableScripts = ival;
+            } else if (strcmp(key, "skipintro") == 0) {
+                skipintro = ival;
+            } else if (strcmp(key, "boot_hd") == 0) {
+                mainMenu_bootHD = ival;
+                had_boot_hd_key = 1;
+            } else if (strcmp(key, "hard_disk_dir") == 0) {
+                if (val[0] == '*' || val[0] == '\0')
+                    uae4all_hard_dir[0] = '\0';
+                else {
+                    strncpy(uae4all_hard_dir, val, 255);
+                    uae4all_hard_dir[255] = '\0';
+                }
+            } else if (strncmp(key, "hard_disk_file", 14) == 0 && key[14] >= '0' && key[14] <= '3' && key[15] == '\0') {
+                char *hdf_targets[4] = { uae4all_hard_file0, uae4all_hard_file1, uae4all_hard_file2, uae4all_hard_file3 };
+                int idx = key[14] - '0';
+                if (val[0] == '*' || val[0] == '\0') {
+                    if (!(general == 2 && idx == 0 && uae4all_hard_file0[0] != '\0'))
+                        hdf_targets[idx][0] = '\0';
+                } else {
+                    strncpy(hdf_targets[idx], val, 255);
+                    hdf_targets[idx][255] = '\0';
+                }
+            } else if (strcmp(key, "hard_disk_file_ro") == 0) {
+                sscanf(val, "%d,%d,%d,%d",
+                       &uae4all_hard_file_ro[0], &uae4all_hard_file_ro[1],
+                       &uae4all_hard_file_ro[2], &uae4all_hard_file_ro[3]);
+            } else if (strcmp(key, "chipmemory") == 0) {
+                mainMenu_chipMemory = ival;
+            } else if (strcmp(key, "slowmemory") == 0) {
+                mainMenu_slowMemory = ival;
+            } else if (strcmp(key, "fastmemory") == 0) {
+                mainMenu_fastMemory = ival;
+#ifdef ANDROIDSDL
+            } else if (strcmp(key, "onscreen") == 0) { mainMenu_onScreen = ival;
+            } else if (strcmp(key, "onScreen_textinput") == 0) { mainMenu_onScreen_textinput = ival;
+            } else if (strcmp(key, "onScreen_dpad") == 0) { mainMenu_onScreen_dpad = ival;
+            } else if (strcmp(key, "onScreen_button1") == 0) { mainMenu_onScreen_button1 = ival;
+            } else if (strcmp(key, "onScreen_button2") == 0) { mainMenu_onScreen_button2 = ival;
+            } else if (strcmp(key, "onScreen_button3") == 0) { mainMenu_onScreen_button3 = ival;
+            } else if (strcmp(key, "onScreen_button4") == 0) { mainMenu_onScreen_button4 = ival;
+            } else if (strcmp(key, "onScreen_button5") == 0) { mainMenu_onScreen_button5 = ival;
+            } else if (strcmp(key, "onScreen_button6") == 0) { mainMenu_onScreen_button6 = ival;
+            } else if (strcmp(key, "custom_position") == 0) { mainMenu_custom_position = ival;
+            } else if (strcmp(key, "pos_x_textinput") == 0) { mainMenu_pos_x_textinput = ival;
+            } else if (strcmp(key, "pos_y_textinput") == 0) { mainMenu_pos_y_textinput = ival;
+            } else if (strcmp(key, "pos_x_dpad") == 0) { mainMenu_pos_x_dpad = ival;
+            } else if (strcmp(key, "pos_y_dpad") == 0) { mainMenu_pos_y_dpad = ival;
+            } else if (strcmp(key, "pos_x_button1") == 0) { mainMenu_pos_x_button1 = ival;
+            } else if (strcmp(key, "pos_y_button1") == 0) { mainMenu_pos_y_button1 = ival;
+            } else if (strcmp(key, "pos_x_button2") == 0) { mainMenu_pos_x_button2 = ival;
+            } else if (strcmp(key, "pos_y_button2") == 0) { mainMenu_pos_y_button2 = ival;
+            } else if (strcmp(key, "pos_x_button3") == 0) { mainMenu_pos_x_button3 = ival;
+            } else if (strcmp(key, "pos_y_button3") == 0) { mainMenu_pos_y_button3 = ival;
+            } else if (strcmp(key, "pos_x_button4") == 0) { mainMenu_pos_x_button4 = ival;
+            } else if (strcmp(key, "pos_y_button4") == 0) { mainMenu_pos_y_button4 = ival;
+            } else if (strcmp(key, "pos_x_button5") == 0) { mainMenu_pos_x_button5 = ival;
+            } else if (strcmp(key, "pos_y_button5") == 0) { mainMenu_pos_y_button5 = ival;
+            } else if (strcmp(key, "pos_x_button6") == 0) { mainMenu_pos_x_button6 = ival;
+            } else if (strcmp(key, "pos_y_button6") == 0) { mainMenu_pos_y_button6 = ival;
+            } else if (strcmp(key, "quick_switch") == 0) { mainMenu_quickSwitch = ival;
+            } else if (strcmp(key, "FloatingJoystick") == 0) { mainMenu_FloatingJoystick = ival;
+            } else if (strcmp(key, "button_size") == 0) { mainMenu_button_size = (float)atof(val);
+#endif
+#if defined(ANDROIDSDL) || defined(AROS)
+            } else if (strcmp(key, "VSync") == 0) {
+                mainMenu_vsync = ival;
+#endif
+            } else if (strcmp(key, "custom_kickrom") == 0) {
+                if (val[0] != '\0')
+                    copy_escaped_path(custom_kickrom, sizeof(custom_kickrom), val, '|', ' ');
+            } else if (strcmp(key, "useSavesFolder") == 0) {
+                mainMenu_useSavesFolder = DEFAULT_USESAVESFOLDER;
+            } else if (strcmp(key, "footerSize") == 0) {
+                mainMenu_footerSize = 0;
+            } else if (strcmp(key, "screenOffsetY") == 0) {
+                mainMenu_screenOffsetY = ival;
+            } else if (strcmp(key, "screenOffsetX") == 0) {
+                mainMenu_screenOffsetX = ival;
+            } else if (strcmp(key, "autoCrop") == 0) {
+                mainMenu_autoCrop = ival ? 1 : 0;
+            } else if (strcmp(key, "displayAuto") == 0) {
+                mainMenu_displayAuto = ival ? 1 : 0;
+#ifdef __SWITCH__
+            } else if (strcmp(key, "swapAB") == 0) {
+                mainMenu_swapAB = ival;
+            } else if (strcmp(key, "singleJoycons") == 0) {
+                mainMenu_singleJoycons = ival;
+#endif
+#ifdef __PSP2__
+            } else if (strcmp(key, "cdimage") == 0) {
+                has_cd_key = 1;
+                strncpy(loaded_cd_path, val, sizeof(loaded_cd_path) - 1);
+                loaded_cd_path[sizeof(loaded_cd_path) - 1] = '\0';
+            } else if (strcmp(key, "diskSoundVolume") == 0) {
+                mainMenu_diskSoundVolume = ival;
+            } else if (strcmp(key, "diskSoundVolumeConfigured") == 0) {
+                disk_sound_volume_configured = ival;
+            } else if (strcmp(key, "autoEjectFloppy") == 0) {
+                mainMenu_autoEjectFloppy = ival ? 1 : 0;
+            } else if (strcmp(key, "midiSynth") == 0) {
+                mainMenu_midiSynth = ival ? 1 : 0;
+            } else if (strcmp(key, "pinballMode") == 0) {
+                mainMenu_pinballMode = ival ? 1 : 0;
+            } else if (strcmp(key, "vitaCpuProfile") == 0) {
+                mainMenu_vitaCpuProfile = ival;
+            } else if (strcmp(key, "autoLoadRemap") == 0) {
+                mainMenu_autoLoadRemap = ival ? 1 : 0;
+            } else if (strcmp(key, "rightStickAction") == 0) {
+                mainMenu_rightStickAction = ival;
+            } else if (strcmp(key, "cd32Remap") == 0) {
+                mainMenu_cd32Remap = ival ? 1 : 0;
+            } else if (strncmp(key, "cd32Map", 7) == 0 && key[7] >= '0' && key[7] <= '6' && key[8] == '\0') {
+                mainMenu_cd32Map[key[7] - '0'] = ival;
+#endif
+            }
+        }
+        fclose(f);
+
+#ifdef __SWITCH__
+        sound_rate = DEFAULT_SOUND_FREQ;
         if (mainMenu_shader > 3 || mainMenu_shader < 0) mainMenu_shader = 1;
 #elif defined(__PSP2__)
         if (mainMenu_shader > 6 || mainMenu_shader < 0) mainMenu_shader = 1;
-#endif
-        fscanf(f,"leftstickmouse=%d\n",&mainMenu_leftStickMouse);
-        fscanf(f,"touchcontrols=%d\n",&mainMenu_touchControls);
-        fscanf(f,"deadzone=%d\n",&mainMenu_deadZone);        
-#endif
-        fscanf(f,"showstatus=%d\n",&mainMenu_showStatus);
-        fscanf(f,"background=%d\n",&mainMenu_background);
-        fscanf(f,"font=%d\n",&mainMenu_font);
-        fscanf(f,"mousemultiplier=%d\n",&mainMenu_mouseMultiplier);
-        //remain compatible with old configuration versions
-        if (mainMenu_mouseMultiplier < 10) {
-            if (mainMenu_mouseMultiplier == 1 || mainMenu_mouseMultiplier == 2 || mainMenu_mouseMultiplier == 4) {
-                mainMenu_mouseMultiplier *= 100;
-            }
-            else {
-                mainMenu_mouseMultiplier = DEFAULT_MOUSEMULTIPLIER;
-            }
-        }
-        fscanf(f,"mouseemulation=%d\n",&mainMenu_mouseEmulation );
-#if defined(PANDORA) || defined(ANDROIDSDL)
-        fscanf(f,"systemclock=%d\n",&dummy);    // mainMenu_throttle never changes -> removed
-        fscanf(f,"syncthreshold=%d\n", &dummy); // timeslice_mode never changes -> removed
-#else
-        fscanf(f,"systemclock=%d\n",&mainMenu_throttle);
-        fscanf(f,"syncthreshold=%d\n", &timeslice_mode);
-#endif
-        fscanf(f,"frameskip=%d\n",&mainMenu_frameskip);
-        fscanf(f,"vkbdlanguage=%d\n",&mainMenu_vkbdLanguage);
-        fscanf(f,"vkbdstyle=%d\n",&mainMenu_vkbdStyle);
-        fscanf(f,"vkbdtransparency=%d\n",&mainMenu_vkbdTransparency);
-        fscanf(f,"vkbdposition=%d\n",&mainMenu_vkbdPosition);
-        fscanf(f,"sound=%d\n",&mainMenu_sound );
-        if (mainMenu_sound >= 10) {
-            mainMenu_soundStereo = 1;
-            mainMenu_sound -= 10;
-        } else
-            mainMenu_soundStereo = 0;
-        fscanf(f,"soundstereosep=%d\n",&mainMenu_soundStereoSep );
-        fscanf(f,"soundrate=%d\n",&sound_rate);
-#ifdef __SWITCH__
-        // only 48 kHz supported on Switch
-        sound_rate = DEFAULT_SOUND_FREQ;
-#endif
-        fscanf(f,"autosave=%d\n",&mainMenu_autosave);
-        fscanf(f,"libraryautoscan=%d\n",&mainMenu_libraryAutoScan);
-        fscanf(f,"gp2xclock=%d\n", &gp2xClockSpeed);
-        int joybuffer = 0;
-        fscanf(f,"joyconf=%d\n",&joybuffer);
-        mainMenu_joyConf = (joybuffer & 0x0f);
-        mainMenu_joyPort = ((joybuffer >> 4) & 0x0f);
-        if (mainMenu_joyPort == 0)
-            mainMenu_joyPort = 2;
-        fscanf(f,"autofireRate=%d\n",&mainMenu_autofireRate);
-        fscanf(f,"autofire=%d\n",&mainMenu_autofire);
-        fscanf(f,"autofireMode=%d\n",&mainMenu_autofireMode);
-#if defined(__PSP2__) || defined(__SWITCH__)
-        fscanf(f,"whdload_args=%255[^\n]\n", mainMenu_whdload_args);
-        for (int i = 0; i < 4; i++)
-            fscanf(f,"floppyWriteProtect%d=%d\n", i, &mainMenu_floppyWriteProtect[i]);
-        fscanf(f,"cycleExact=%d\n", &mainMenu_cycleExact);
-#endif
-        fscanf(f,"customAutofireButton=%d\n",&mainMenu_customAutofireButton);
-// Never actually load the custom Autofire button to reduce user confusion
-        mainMenu_customAutofireButton = 0;
-        fscanf(f,"stylusOffset=%d\n",&mainMenu_stylusOffset);
-        fscanf(f,"tapDelay=%d\n",&mainMenu_tapDelay);
-        fscanf(f,"scanlines=%d\n",&mainMenu_scanlines);
-#if defined(PANDORA) || defined(ANDROIDSDL)
-        fscanf(f,"ham=%d\n",&dummy);
-#else
-        fscanf(f,"ham=%d\n",&mainMenu_ham);
-#endif
-        fscanf(f,"enableScreenshots=%d\n",&mainMenu_enableScreenshots);
-        fscanf(f,"floppyspeed=%d\n",&mainMenu_floppyspeed);
-        fscanf(f,"drives=%d\n",&nr_drives);
-        fscanf(f,"videomode=%d\n",&mainMenu_ntsc);
-        fscanf(f,"mainMenu_cpuSpeed=%d\n",&mainMenu_cpuSpeed);
-        fscanf(f,"presetModeId=%d\n",&presetModeId);
-        fscanf(f,"moveX=%d\n",&moveX);
-        fscanf(f,"moveY=%d\n",&moveY);
-        fscanf(f,"displayedLines=%d\n",&mainMenu_displayedLines);
-        fscanf(f,"screenWidth=%d\n",&screenWidth);
-        fscanf(f,"cutLeft=%d\n",&mainMenu_cutLeft);
-        fscanf(f,"cutRight=%d\n",&mainMenu_cutRight);
-        fscanf(f,"customControls=%d\n",&mainMenu_customControls);
-#if !defined(__PSP2__) && !defined(__SWITCH__)
-        fscanf(f,"custom_dpad=%d\n",&mainMenu_custom_dpad);
-        fscanf(f,"custom_up=%d\n",&mainMenu_custom_up[0]);
-        fscanf(f,"custom_down=%d\n",&mainMenu_custom_down[0]);
-        fscanf(f,"custom_left=%d\n",&mainMenu_custom_left[0]);
-        fscanf(f,"custom_right=%d\n",&mainMenu_custom_right[0]);
-        fscanf(f,"custom_A=%d\n",&mainMenu_custom_A[0]);
-        fscanf(f,"custom_B=%d\n",&mainMenu_custom_B[0]);
-        fscanf(f,"custom_X=%d\n",&mainMenu_custom_X[0]);
-        fscanf(f,"custom_Y=%d\n",&mainMenu_custom_Y[0]);
-        fscanf(f,"custom_L=%d\n",&mainMenu_custom_L[0]);
-        fscanf(f,"custom_R=%d\n",&mainMenu_custom_R[0]);
-#else
-		fscanf(f,"custom_controlSet=%d\n",&mainMenu_custom_controlSet);
-		int config_1_73 = -1;
-		int config_1_82 = -1;
-		int config_1_83 = -1;
-		int l=0;
-		int m=0;
-		for (int i=0; i<MAX_NUM_CONTROLLERS; i++)
-		{
-			if (config_1_82==1)
-				break;
-			for (int j=0; j<MAX_NUM_CUSTOM_PRESETS; j++) {
-#ifdef __SWITCH__
-				if (!(i==0 && j==1)) {
-#endif
-				if (config_1_83 == -1) {
-					if (!fscanf(f,"custom%d\n",&l)) {
-						config_1_82 = 1;
-						break;
-					}
-					if (j==3 && l!=4) {
-						config_1_83 = 1;
-						break;
-					}
-				}
-				else 
-					config_1_83 = -1;
-				fscanf(f,"_up_Ply%d=%d\n",&m,&mainMenu_customPreset_up[j][i]);
-#ifdef __SWITCH__
-				}
-#endif
-				fscanf(f,"custom%d_down_Ply%d=%d\n",&l,&m,&mainMenu_customPreset_down[j][i]);
-				fscanf(f,"custom%d_left_Ply%d=%d\n",&l,&m,&mainMenu_customPreset_left[j][i]);
-				fscanf(f,"custom%d_right_Ply%d=%d\n",&l,&m,&mainMenu_customPreset_right[j][i]);
-				if (fscanf(f,"custom%d_stickup_Ply%d=%d\n",&l,&m,&mainMenu_customPreset_stickup[j][i]) > 1) {
-					fscanf(f,"custom%d_stickdown_Ply%d=%d\n",&l,&m,&mainMenu_customPreset_stickdown[j][i]);
-					fscanf(f,"custom%d_stickleft_Ply%d=%d\n",&l,&m,&mainMenu_customPreset_stickleft[j][i]);
-					fscanf(f,"custom%d_stickright_Ply%d=%d\n",&l,&m,&mainMenu_customPreset_stickright[j][i]);
-					fscanf(f,"custom%d_A_Ply%d=%d\n",&l,&m,&mainMenu_customPreset_A[j][i]);
-				} else {
-					mainMenu_customPreset_stickup[j][i] = mainMenu_customPreset_up[j][i];
-					mainMenu_customPreset_stickdown[j][i] = mainMenu_customPreset_down[j][i];
-					mainMenu_customPreset_stickleft[j][i] = mainMenu_customPreset_left[j][i];
-					mainMenu_customPreset_stickright[j][i] = mainMenu_customPreset_right[j][i];
-					fscanf(f,"A_Ply%d=%d\n",&m,&mainMenu_customPreset_A[j][i]);
-				}
-				fscanf(f,"custom%d_B_Ply%d=%d\n",&l,&m,&mainMenu_customPreset_B[j][i]);
-				fscanf(f,"custom%d_X_Ply%d=%d\n",&l,&m,&mainMenu_customPreset_X[j][i]);
-				fscanf(f,"custom%d_Y_Ply%d=%d\n",&l,&m,&mainMenu_customPreset_Y[j][i]);
-				fscanf(f,"custom%d_L_Ply%d=%d\n",&l,&m,&mainMenu_customPreset_L[j][i]);
-				fscanf(f,"custom%d_R_Ply%d=%d\n",&l,&m,&mainMenu_customPreset_R[j][i]);
-#ifdef __SWITCH__
-				if (j == 0 && i == 0) {
-					if (fscanf(f,"custom%d_L2_Ply%d=%d\n",&l,&m,&mainMenu_customPreset_L2[j][i]) > 1) {
-						fscanf(f,"custom%d_R2_Ply%d=%d\n",&l,&m,&mainMenu_customPreset_R2[j][i]);
-						fscanf(f,"custom%d_L3_Ply%d=%d\n",&l,&m,&mainMenu_customPreset_L3[j][i]);
-						fscanf(f,"custom%d_R3_Ply%d=%d\n",&l,&m,&mainMenu_customPreset_R3[j][i]);
-						fscanf(f,"custom%d_up_Ply%d=%d\n",&l,&m,&mainMenu_customPreset_up[j+1][i]);
-						config_1_73 = 0;
-					} else {
-						fscanf(f,"up_Ply%d=%d\n",&m,&mainMenu_customPreset_up[j+1][i]);
-						config_1_73 = 1;
-					}
-				} else {
-					if (config_1_73 == 0) {
-						fscanf(f,"custom%d_L2_Ply%d=%d\n",&l,&m,&mainMenu_customPreset_L2[j][i]);
-						fscanf(f,"custom%d_R2_Ply%d=%d\n",&l,&m,&mainMenu_customPreset_R2[j][i]);
-						fscanf(f,"custom%d_L3_Ply%d=%d\n",&l,&m,&mainMenu_customPreset_L3[j][i]);
-						fscanf(f,"custom%d_R3_Ply%d=%d\n",&l,&m,&mainMenu_customPreset_R3[j][i]);
-					}
-				}
-#endif
-			}
-		}
-		remap_custom_controls(); // update the custom variables with the appropriate set.
-		if (config_1_82 == 1) {
-			fscanf(f,"pu=%d\n",&mainMenu_CPU_model);
-		} else
-#endif //__PSP2__
-		fscanf(f,"cpu=%d\n",&mainMenu_CPU_model);
-        fscanf(f,"chipset=%d\n",&mainMenu_chipset);
-        fscanf(f,"spritecollisions=%d\n",&mainMenu_spriteCollisions);
-        fscanf(f,"cpuspeed=%d\n",&mainMenu_CPU_speed);
-        if(mainMenu_CPU_speed < 0) {
-            mainMenu_CPU_speed = -mainMenu_CPU_speed;
-        }
-
-        memset(filebuffer, 0, 256);
-        //fscanf cannot be used to read zero length strings, so read the equal sign, too
-        if (fscanf(f,"df0%s\n",filebuffer)) {
-            replace(filebuffer,' ','|');
-            strcpy(uae4all_image_file0,filebuffer+1);
-            extractFileName(uae4all_image_file0,filename0);
-        } else {
-            memset(uae4all_image_file0, 0, 256);
-            memset(filename0, 0, 256);
-        }
-        if (fscanf(f,"df1%s\n",filebuffer)) {
-            replace(filebuffer,' ','|');
-            strcpy(uae4all_image_file1,filebuffer+1);
-            extractFileName(uae4all_image_file1,filename1);
-        } else {
-            memset(uae4all_image_file1, 0, 256);
-            memset(filename1, 0, 256);
-        }
-        if (fscanf(f,"df2%s\n",filebuffer)) {
-            replace(filebuffer,' ','|');
-            strcpy(uae4all_image_file2,filebuffer+1);
-            extractFileName(uae4all_image_file2,filename2);
-        } else {
-            memset(uae4all_image_file2, 0, 256);
-            memset(filename2, 0, 256);
-        }
-        if (fscanf(f,"df3%s\n",filebuffer)) {
-            replace(filebuffer,' ','|');
-            strcpy(uae4all_image_file3,filebuffer+1);
-            extractFileName(uae4all_image_file3,filename3);
-        } else {
-            memset(uae4all_image_file3, 0, 256);
-            memset(filename3, 0, 256);
-        }
-
-        mainMenu_drives=nr_drives;
-        // in versions <=1.70, some config files are missing the following
-        // hd settings, so skip them if the `script=`` line is absent
-        int oldconfig = fscanf(f,"script=%d\n",&mainMenu_enableScripts);
-        if (oldconfig != 0) {
-            fscanf(f,"screenshot=%d\n", &mainMenu_enableScreenshots);
-            fscanf(f,"skipintro=%d\n", &skipintro);
-            fscanf(f,"boot_hd=%d\n",&mainMenu_bootHD);
-
-            fscanf(f,"hard_disk_dir=",uae4all_hard_dir);
-            uae4all_hard_dir[0] = '\0';
-            {
-                char c[2] = {0, 0};
-                *c = fgetc(f);
-                while (*c && (*c != '\n')) {
-                    strcat(uae4all_hard_dir, c);
-                    *c = fgetc(f);
-                }
-            }
-            if (uae4all_hard_dir[0] == '*')
-                uae4all_hard_dir[0] = '\0';
-    			//HDF0
-            fscanf(f,"hard_disk_file0=",uae4all_hard_file0);
-            uae4all_hard_file0[0] = '\0';
-            {
-                char c[2] = {0, 0};
-                *c = fgetc(f);
-                while (*c && (*c != '\n')) {
-                    strcat(uae4all_hard_file0, c);
-                    *c = fgetc(f);
-                }
-            }
-            if (uae4all_hard_file0[0] == '*')
-                uae4all_hard_file0[0] = '\0';
-            //HDF1
-            fscanf(f,"hard_disk_file1=",uae4all_hard_file1);
-            uae4all_hard_file1[0] = '\0';
-            {
-                char c[2] = {0, 0};
-                *c = fgetc(f);
-                while (*c && (*c != '\n')) {
-                    strcat(uae4all_hard_file1, c);
-                    *c = fgetc(f);
-                }
-            }
-            if (uae4all_hard_file1[0] == '*')
-                uae4all_hard_file1[0] = '\0';
-            //HDF2
-            fscanf(f,"hard_disk_file2=",uae4all_hard_file2);
-            uae4all_hard_file2[0] = '\0';
-            {
-                char c[2] = {0, 0};
-                *c = fgetc(f);
-                while (*c && (*c != '\n')) {
-                    strcat(uae4all_hard_file2, c);
-                    *c = fgetc(f);
-                }
-            }
-            if (uae4all_hard_file2[0] == '*')
-                uae4all_hard_file2[0] = '\0';
-            //HDF3
-            fscanf(f,"hard_disk_file3=",uae4all_hard_file3);
-            uae4all_hard_file3[0] = '\0';
-            {
-                char c[2] = {0, 0};
-                *c = fgetc(f);
-                while (*c && (*c != '\n')) {
-                    strcat(uae4all_hard_file3, c);
-                    *c = fgetc(f);
-                }
-            }
-            if (uae4all_hard_file3[0] == '*')
-                uae4all_hard_file3[0] = '\0';
-        }
-        fscanf(f,"hard_disk_file_ro=%d,%d,%d,%d\n",
-               &uae4all_hard_file_ro[0], &uae4all_hard_file_ro[1],
-               &uae4all_hard_file_ro[2], &uae4all_hard_file_ro[3]);
-        fscanf(f,"chipmemory=%d\n",&mainMenu_chipMemory);
-        fscanf(f,"slowmemory=%d\n",&mainMenu_slowMemory);
-        fscanf(f,"fastmemory=%d\n",&mainMenu_fastMemory);
-#ifdef ANDROIDSDL
-        fscanf(f,"onscreen=%d\n",&mainMenu_onScreen);
-        fscanf(f,"onScreen_textinput=%d\n",&mainMenu_onScreen_textinput);
-        fscanf(f,"onScreen_dpad=%d\n",&mainMenu_onScreen_dpad);
-        fscanf(f,"onScreen_button1=%d\n",&mainMenu_onScreen_button1);
-        fscanf(f,"onScreen_button2=%d\n",&mainMenu_onScreen_button2);
-        fscanf(f,"onScreen_button3=%d\n",&mainMenu_onScreen_button3);
-        fscanf(f,"onScreen_button4=%d\n",&mainMenu_onScreen_button4);
-        fscanf(f,"onScreen_button5=%d\n",&mainMenu_onScreen_button5);
-        fscanf(f,"onScreen_button6=%d\n",&mainMenu_onScreen_button6);
-        fscanf(f,"custom_position=%d\n",&mainMenu_custom_position);
-        fscanf(f,"pos_x_textinput=%d\n",&mainMenu_pos_x_textinput);
-        fscanf(f,"pos_y_textinput=%d\n",&mainMenu_pos_y_textinput);
-        fscanf(f,"pos_x_dpad=%d\n",&mainMenu_pos_x_dpad);
-        fscanf(f,"pos_y_dpad=%d\n",&mainMenu_pos_y_dpad);
-        fscanf(f,"pos_x_button1=%d\n",&mainMenu_pos_x_button1);
-        fscanf(f,"pos_y_button1=%d\n",&mainMenu_pos_y_button1);
-        fscanf(f,"pos_x_button2=%d\n",&mainMenu_pos_x_button2);
-        fscanf(f,"pos_y_button2=%d\n",&mainMenu_pos_y_button2);
-        fscanf(f,"pos_x_button3=%d\n",&mainMenu_pos_x_button3);
-        fscanf(f,"pos_y_button3=%d\n",&mainMenu_pos_y_button3);
-        fscanf(f,"pos_x_button4=%d\n",&mainMenu_pos_x_button4);
-        fscanf(f,"pos_y_button4=%d\n",&mainMenu_pos_y_button4);
-        fscanf(f,"pos_x_button5=%d\n",&mainMenu_pos_x_button5);
-        fscanf(f,"pos_y_button5=%d\n",&mainMenu_pos_y_button5);
-        fscanf(f,"pos_x_button6=%d\n",&mainMenu_pos_x_button6);
-        fscanf(f,"pos_y_button6=%d\n",&mainMenu_pos_y_button6);
-        fscanf(f,"quick_switch=%d\n",&mainMenu_quickSwitch);
-        fscanf(f,"FloatingJoystick=%d\n",&mainMenu_FloatingJoystick);
-        fscanf(f,"button_size=%f\n",&mainMenu_button_size);
-#endif
-#if defined(ANDROIDSDL) || defined(AROS)
-		fscanf(f,"VSync=%d\n",&mainMenu_vsync);
-#endif
-        memset(filebuffer, 0, 256);
-        fscanf(f,"custom_kickrom=%s\n",filebuffer);
-        replace(filebuffer,' ','|');
-        if (filebuffer[0]) {
-            strcpy(custom_kickrom, filebuffer);
-        }
-        // ignore this option. All saves are always made into saves folder now
-        fscanf(f,"useSavesFolder=%d\n",&mainMenu_useSavesFolder);
-        mainMenu_useSavesFolder = DEFAULT_USESAVESFOLDER;
-        if (fscanf(f,"footerSize=%d\n",&mainMenu_footerSize) != 1)
-            mainMenu_footerSize = 0;
-        mainMenu_footerSize = 0;
-        if (fscanf(f,"screenOffsetY=%d\n",&mainMenu_screenOffsetY) != 1)
-            mainMenu_screenOffsetY = 0;
-        if (mainMenu_screenOffsetY < -128) mainMenu_screenOffsetY = -128;
-        if (mainMenu_screenOffsetY > 128) mainMenu_screenOffsetY = 128;
-        if (fscanf(f,"screenOffsetX=%d\n",&mainMenu_screenOffsetX) != 1)
-            mainMenu_screenOffsetX = 0;
-        if (mainMenu_screenOffsetX < -128) mainMenu_screenOffsetX = -128;
-        if (mainMenu_screenOffsetX > 128) mainMenu_screenOffsetX = 128;
-        if (fscanf(f,"autoCrop=%d\n",&mainMenu_autoCrop) != 1)
-            mainMenu_autoCrop = 0;
-        if (fscanf(f,"displayAuto=%d\n",&mainMenu_displayAuto) != 1)
-            mainMenu_displayAuto = 1;
-#ifdef __SWITCH__ 
-        fscanf(f,"swapAB=%d\n",&mainMenu_swapAB);
-        fscanf(f,"singleJoycons=%d\n",&mainMenu_singleJoycons);
-#endif
-#ifdef __PSP2__
-        memset(filebuffer, 0, 256);
-        if (fscanf(f,"cdimage=%255[^\n]\n",filebuffer) == 1 && filebuffer[0] != '\0') {
-            if (cdrom_open_image(filebuffer))
-                ApplyCd32Profile();
-        } else
-            cdrom_close_image();
-        int disk_sound_volume_configured = 0;
-        if (fscanf(f,"diskSoundVolume=%d\n", &mainMenu_diskSoundVolume) != 1)
-            mainMenu_diskSoundVolume = 35;
-        fscanf(f,"diskSoundVolumeConfigured=%d\n", &disk_sound_volume_configured);
         if (!disk_sound_volume_configured && mainMenu_diskSoundVolume == 100)
             mainMenu_diskSoundVolume = 35;
         if (mainMenu_diskSoundVolume < 0) mainMenu_diskSoundVolume = 0;
         if (mainMenu_diskSoundVolume > 100) mainMenu_diskSoundVolume = 100;
         disk_sound_set_volume(mainMenu_diskSoundVolume);
-        if (fscanf(f,"autoEjectFloppy=%d\n", &mainMenu_autoEjectFloppy) != 1)
-            mainMenu_autoEjectFloppy = 1;
-        if (fscanf(f,"midiSynth=%d\n", &mainMenu_midiSynth) != 1)
-            mainMenu_midiSynth = 0;
         midi_synth_set_enabled(mainMenu_midiSynth);
-        if (fscanf(f,"pinballMode=%d\n", &mainMenu_pinballMode) != 1)
-            mainMenu_pinballMode = 0;
-        if (fscanf(f,"vitaCpuProfile=%d\n", &mainMenu_vitaCpuProfile) != 1)
-            mainMenu_vitaCpuProfile = 0;
         if (mainMenu_vitaCpuProfile < 0 || mainMenu_vitaCpuProfile > 1)
             mainMenu_vitaCpuProfile = 0;
-        if (fscanf(f,"autoLoadRemap=%d\n", &mainMenu_autoLoadRemap) != 1)
-            mainMenu_autoLoadRemap = 1;
-        if (fscanf(f,"rightStickAction=%d\n", &mainMenu_rightStickAction) != 1)
-            mainMenu_rightStickAction = 0;
         if (mainMenu_rightStickAction < 0 || mainMenu_rightStickAction > 2)
             mainMenu_rightStickAction = 0;
+        if (has_cd_key) {
+            if (loaded_cd_path[0] != '\0')
+                cdrom_open_image(loaded_cd_path);
+            else if (general == 1 || general == 5)
+                cdrom_close_image();
+        }
 #endif
-        fclose(f);
+        if (mainMenu_screenOffsetY < -128) mainMenu_screenOffsetY = -128;
+        if (mainMenu_screenOffsetY > 128) mainMenu_screenOffsetY = 128;
+        if (mainMenu_screenOffsetX < -128) mainMenu_screenOffsetX = -128;
+        if (mainMenu_screenOffsetX > 128) mainMenu_screenOffsetX = 128;
+
+#if defined(__PSP2__) || defined(__SWITCH__)
+        remap_custom_controls();
+#endif
+        if (!had_boot_hd_key && mainMenu_bootHD == 0) {
+            if (has_hdf_files()) mainMenu_bootHD = 2;
+            else if (uae4all_hard_dir[0] != '\0') mainMenu_bootHD = 1;
+        }
+        mainMenu_drives = nr_drives;
+        mainMenu_useSavesFolder = DEFAULT_USESAVESFOLDER;
+        mainMenu_footerSize = 0;
+
+#ifdef __PSP2__
+        if (kickstart == 4 && custom_kickrom[0] != '\0') {
+            FILE *kf = fopen(custom_kickrom, "rb");
+            if (kf) {
+                fclose(kf);
+                strncpy(romfile, custom_kickrom, sizeof(romfile) - 1);
+                romfile[sizeof(romfile) - 1] = '\0';
+                extfile[0] = '\0';
+                kickstart_warning = 0;
+            } else {
+                vita_set_kickstart(kickstart, 0);
+            }
+        } else {
+            vita_set_kickstart(kickstart, 0);
+        }
+        vita_mark_config_preserved();
+#endif
     }
-// make sure the just-loaded mainMenu_displayedLines is not changed by setPresetMode
+
     int old_displayedLines = mainMenu_displayedLines;
     if (mainMenu_ntsc == 0 && (presetModeId == 2 || presetModeId == 3 || old_displayedLines < 286)) {
         SetPresetMode(5);
@@ -2243,7 +2272,7 @@ void loadconfig(int general)
     UpdateCPUModelSettings();
     UpdateChipsetSettings();
 #ifdef USE_GUICHAN
-    if (running==false)
+    if (running == false)
 #endif
     {
 #if !defined(__PSP2__) && !defined(__SWITCH__)
@@ -2251,5 +2280,6 @@ void loadconfig(int general)
 #endif
     }
     UpdateMemorySettings();
+    reset_hdConf();
     set_joyConf();
 }

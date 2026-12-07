@@ -4,6 +4,10 @@
 #include <strings.h>
 #include <ctype.h>
 
+#ifdef __PSP2__
+#include <psp2/io/dirent.h>
+#endif
+
 #include "sysconfig.h"
 #include "sysdeps.h"
 #include "cdrom.h"
@@ -153,16 +157,63 @@ static int parse_file_name(const char *line, char *name, size_t name_size)
     return length > 0;
 }
 
+static int resolve_cd_member_path(const char *directory, const char *name, char *out, size_t out_size)
+{
+    char norm[512];
+    size_t i;
+
+    if (!name || !name[0] || !out || out_size == 0) return 0;
+    for (i = 0; i < sizeof(norm) - 1 && name[i] != '\0'; i++)
+        norm[i] = (name[i] == '\\') ? '/' : name[i];
+    norm[i] = '\0';
+
+    if (norm[0] == '/' || strchr(norm, ':') != NULL)
+        snprintf(out, out_size, "%s", norm);
+    else if (directory && directory[0] != '\0')
+        snprintf(out, out_size, "%s/%s", directory, norm);
+    else
+        snprintf(out, out_size, "%s", norm);
+
+    FILE *probe = fopen(out, "rb");
+    if (probe) {
+        fclose(probe);
+        return 1;
+    }
+
+#ifdef __PSP2__
+    const char *slash = strrchr(out, '/');
+    if (slash && slash > out) {
+        char parent[512];
+        size_t plen = (size_t)(slash - out);
+        if (plen < sizeof(parent)) {
+            memcpy(parent, out, plen);
+            parent[plen] = '\0';
+            const char *target = slash + 1;
+            SceUID dfd = sceIoDopen(parent);
+            if (dfd >= 0) {
+                SceIoDirent entry;
+                while (sceIoDread(dfd, &entry) > 0) {
+                    if (strcasecmp(entry.d_name, target) == 0) {
+                        snprintf(out, out_size, "%s/%s", parent, entry.d_name);
+                        sceIoDclose(dfd);
+                        return 1;
+                    }
+                }
+                sceIoDclose(dfd);
+            }
+        }
+    }
+#endif
+    return 0;
+}
+
 static int add_cue_file(const char *directory, const char *name)
 {
     char resolved[512];
     int i;
 
     if (cd_file_count >= CDROM_MAX_FILES || !name || !name[0]) return -1;
-    if (name[0] == '/' || (strlen(name) > 1 && name[1] == ':'))
-        snprintf(resolved, sizeof(resolved), "%s", name);
-    else
-        snprintf(resolved, sizeof(resolved), "%s/%s", directory, name);
+    resolve_cd_member_path(directory, name, resolved, sizeof(resolved));
 
     for (i = 0; i < cd_file_count; i++) {
         if (strcmp(cd_files[i].path, resolved) == 0) return i;
@@ -206,7 +257,13 @@ static int open_cue(const char *cue_path)
     cd_file_count = 0;
     cd_track_count = 0;
 
+    int first_line = 1;
     while (fgets(line, sizeof(line), cue)) {
+        if (first_line) {
+            first_line = 0;
+            if ((unsigned char)line[0] == 0xef && (unsigned char)line[1] == 0xbb && (unsigned char)line[2] == 0xbf)
+                memmove(line, line + 3, strlen(line + 3) + 1);
+        }
         trim_line(line);
         if (strncasecmp(line, "REM", 3) == 0 || line[0] == '\0') continue;
         if (strncasecmp(line, "FILE", 4) == 0 && isspace((unsigned char)line[4])) {
@@ -315,7 +372,7 @@ static int open_plain_image(const char *path)
     cd_tracks[0].audio = 0;
     cd_tracks[0].sector_size = cd_files[0].sector_size;
     cd_tracks[0].file_index = 0;
-    cd_tracks[0].data_offset = 16;
+    cd_tracks[0].data_offset = (cd_tracks[0].sector_size == 2048) ? 0 : 16;
     cd_tracks[0].start_lba = 0;
     cd_tracks[0].index1_lba = 0;
     cd_tracks[0].file_offset = 0;
@@ -671,7 +728,6 @@ static int load_m3u_list(const char *m3u_path)
     while (cd_disc_count < CDROM_MAX_DISCS && fgets(line, sizeof(line), m3u)) {
         char *entry = line;
         char resolved[512];
-        FILE *probe;
 
         if (cd_disc_count == 0 && (unsigned char)entry[0] == 0xef &&
             (unsigned char)entry[1] == 0xbb && (unsigned char)entry[2] == 0xbf)
@@ -679,14 +735,8 @@ static int load_m3u_list(const char *m3u_path)
         trim_line(entry);
         if (entry[0] == '\0' || entry[0] == '#' || entry[0] == ';')
             continue;
-        if (entry[0] == '/' || (strlen(entry) > 1 && entry[1] == ':'))
-            snprintf(resolved, sizeof(resolved), "%s", entry);
-        else
-            snprintf(resolved, sizeof(resolved), "%s/%s", directory, entry);
-        probe = fopen(resolved, "rb");
-        if (!probe)
+        if (!resolve_cd_member_path(directory, entry, resolved, sizeof(resolved)))
             continue;
-        fclose(probe);
         strncpy(cd_disc_paths[cd_disc_count], resolved, sizeof(cd_disc_paths[cd_disc_count]) - 1);
         cd_disc_paths[cd_disc_count][sizeof(cd_disc_paths[cd_disc_count]) - 1] = '\0';
         cd_disc_count++;

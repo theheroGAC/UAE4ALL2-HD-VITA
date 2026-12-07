@@ -31,6 +31,7 @@
 #include <SDL_image.h>
 #include <ctype.h>
 #include <psp2/io/stat.h>
+#include <psp2/io/dirent.h>
 #include <psp2/kernel/processmgr.h>
 #include <psp2/rtc.h>
 
@@ -401,7 +402,7 @@ static const char *vita_kickstart_aliases[KICKSTART_ROM_COUNT][16] = {
     { "kick31.rom", "kick40068.A1200", "amiga-os-310-a1200.rom", "kick3.1.rom", NULL },
     { "kickcustom.rom", "custom.rom", "kick32.rom", "kick322.rom", "kick47102.A1200", "kick47102.A500", "kick3.2.rom", "kick3.2.2.rom", "diagrom.rom", NULL },
     { "aros-amiga-m68k-rom.bin", "aros.rom", NULL },
-    { "kick40060.CD32", "Kickstart-v3.1-rev40.60-1993-Commodore-CD32.rom", "Kickstart v3.1 rev 40.60 (1993)(Commodore)(CD32).rom", "amiga-os-310-cd32.rom", "kick31cd32.rom", "cd32.rom", "CD32 ROM r40.60 (1993)(Commodore)(CD32).rom", "kick40060.CD32.rom", "kick40060.rom", NULL },
+    { "kick40060.CD32", "kick40060.cd32", "kick40060.CD32.rom", "kick40060.rom", "amiga-os-310-cd32.rom", "kick31cd32.rom", "cd32.rom", "Kickstart-v3.1-rev40.60-1993-Commodore-CD32.rom", "Kickstart v3.1 rev 40.60 (1993)(Commodore)(CD32).rom", "CD32 ROM r40.60 (1993)(Commodore)(CD32).rom", "CD32-ROM-r40.60-1993-Commodore-CD32.rom", NULL },
     { "kick31034.A1000", "amiga-os-110-ntsc.rom", NULL },
     { "kick32034.A1000", "amiga-os-110-pal.rom", NULL },
     { "kick33180.A500", "amiga-os-120.rom", "kick12.rom", "kick1.2.rom", NULL },
@@ -422,7 +423,7 @@ static const char *vita_extended_rom_aliases[KICKSTART_ROM_COUNT][16] = {
     { NULL },
     { NULL },
     { "aros-amiga-m68k-ext.bin", "aros-ext.bin", NULL },
-    { "kick40060.CD32.ext", "CD32 Extended-ROM r40.60 (1993)(Commodore)(CD32).rom", "CD32 Extended-ROM rev 40.60 (1993)(Commodore)(CD32).rom", "CD32-Extended-ROM-r40.60-1993-Commodore-CD32.rom", "amiga-os-310-cd32-ext.rom", "cd32.ext", "cd32_ext.rom", "kick31cd32.ext", "cd32ext.rom", "kick40060.CD32.ext.rom", "CD32 Extended-ROM r40.60 (1993)(Commodore)(CD32)[!].rom", NULL },
+    { "kick40060.CD32.ext", "kick40060.cd32.ext", "kick40060.CD32.ext.rom", "kick40060.ext", "amiga-os-310-cd32-ext.rom", "cd32.ext", "cd32_ext.rom", "cd32ext.rom", "kick31cd32.ext", "CD32 Extended-ROM r40.60 (1993)(Commodore)(CD32).rom", "CD32 Extended-ROM rev 40.60 (1993)(Commodore)(CD32).rom", "CD32-Extended-ROM-r40.60-1993-Commodore-CD32.rom", "CD32 Extended-ROM r40.60 (1993)(Commodore)(CD32)[!].rom", NULL },
     { NULL },
     { NULL },
     { NULL },
@@ -436,58 +437,150 @@ static const char *vita_extended_rom_aliases[KICKSTART_ROM_COUNT][16] = {
     { "kick34005.CDTV", "amiga-os-130-cdtv-ext.rom", "amiga-os-130-cdtv.rom", "cdtv.rom", NULL }
 };
 
+static int vita_find_rom_in_dir(const char *dir, const char * const *aliases, const char *fallback_name, char *out, size_t out_size)
+{
+    char candidate[300];
+    for (int i = 0; i < 16 && aliases[i]; i++) {
+        snprintf(candidate, sizeof(candidate), "%s/%s", dir, aliases[i]);
+        FILE *f = fopen(candidate, "rb");
+        if (f) {
+            fclose(f);
+            snprintf(out, out_size, "%s", candidate);
+            return 1;
+        }
+    }
+    if (fallback_name && fallback_name[0] != '\0') {
+        snprintf(candidate, sizeof(candidate), "%s/%s", dir, fallback_name);
+        FILE *f = fopen(candidate, "rb");
+        if (f) {
+            fclose(f);
+            snprintf(out, out_size, "%s", candidate);
+            return 1;
+        }
+    }
+
+    SceUID dfd = sceIoDopen(dir);
+    if (dfd < 0)
+        return 0;
+
+    SceIoDirent entry;
+    while (sceIoDread(dfd, &entry) > 0) {
+        if (entry.d_name[0] == '.')
+            continue;
+        for (int i = 0; i < 16 && aliases[i]; i++) {
+            if (strcasecmp(entry.d_name, aliases[i]) == 0) {
+                snprintf(out, out_size, "%s/%s", dir, entry.d_name);
+                sceIoDclose(dfd);
+                return 1;
+            }
+        }
+        if (fallback_name && fallback_name[0] != '\0' && strcasecmp(entry.d_name, fallback_name) == 0) {
+            snprintf(out, out_size, "%s/%s", dir, entry.d_name);
+            sceIoDclose(dfd);
+            return 1;
+        }
+    }
+    sceIoDclose(dfd);
+    return 0;
+}
+
+static int vita_find_rom_anywhere(const char * const *aliases, const char *fallback_name, char *out, size_t out_size)
+{
+    static const char *subdirs[] = { "kickstarts", "kick", "kickstart", "bios", "roms", "" };
+    const char *roots[4];
+    int root_count = 0;
+
+    if (launchDir[0] != '\0')
+        roots[root_count++] = launchDir;
+    if (launchDir[0] == '\0' || strcasecmp(launchDir, "ux0:/data/uae4all") != 0)
+        roots[root_count++] = "ux0:/data/uae4all";
+    roots[root_count++] = "uma0:/data/uae4all";
+
+    for (int r = 0; r < root_count; r++) {
+        for (int s = 0; s < 6; s++) {
+            char dir[300];
+            if (subdirs[s][0] != '\0')
+                snprintf(dir, sizeof(dir), "%s/%s", roots[r], subdirs[s]);
+            else
+                snprintf(dir, sizeof(dir), "%s", roots[r]);
+            if (vita_find_rom_in_dir(dir, aliases, fallback_name, out, out_size))
+                return 1;
+        }
+
+        SceUID dfd = sceIoDopen(roots[r]);
+        if (dfd >= 0) {
+            SceIoDirent entry;
+            while (sceIoDread(dfd, &entry) > 0) {
+                if (entry.d_name[0] == '.')
+                    continue;
+                int match_sub = 0;
+                for (int s = 0; s < 5; s++) {
+                    if (strcasecmp(entry.d_name, subdirs[s]) == 0 && strcmp(entry.d_name, subdirs[s]) != 0) {
+                        match_sub = 1;
+                        break;
+                    }
+                }
+                if (match_sub) {
+                    char dir[300];
+                    snprintf(dir, sizeof(dir), "%s/%s", roots[r], entry.d_name);
+                    if (vita_find_rom_in_dir(dir, aliases, fallback_name, out, out_size)) {
+                        sceIoDclose(dfd);
+                        return 1;
+                    }
+                }
+            }
+            sceIoDclose(dfd);
+        }
+    }
+    return 0;
+}
+
+static int vita_probe_kickstart_files(int index, char *rom_out, size_t rom_size, char *ext_out, size_t ext_size, int *has_cd32_ext)
+{
+    int found = 0;
+    int ext_found = 0;
+    if (rom_out && rom_size > 0) rom_out[0] = '\0';
+    if (ext_out && ext_size > 0) ext_out[0] = '\0';
+    if (has_cd32_ext) *has_cd32_ext = 0;
+
+    if (index < 0 || index >= KICKSTART_ROM_COUNT)
+        return 0;
+
+    found = vita_find_rom_anywhere(vita_kickstart_aliases[index], kickstarts_rom_names[index], rom_out, rom_size);
+    if (!found && rom_out && rom_size > 0)
+        snprintf(rom_out, rom_size, "%s/kickstarts/%s", launchDir[0] ? launchDir : "ux0:/data/uae4all", kickstarts_rom_names[index]);
+
+    if (extended_rom_names[index][0] != '\0') {
+        ext_found = vita_find_rom_anywhere(vita_extended_rom_aliases[index], extended_rom_names[index], ext_out, ext_size);
+        if (!ext_found && ext_out && ext_size > 0)
+            snprintf(ext_out, ext_size, "%s/kickstarts/%s", launchDir[0] ? launchDir : "ux0:/data/uae4all", extended_rom_names[index]);
+    }
+
+    if (index == 6 && found) {
+        int cd32_ext_ok = ext_found;
+        if (!cd32_ext_ok && rom_out && rom_out[0] != '\0') {
+            FILE *fr = fopen(rom_out, "rb");
+            if (fr) {
+                fseek(fr, 0, SEEK_END);
+                long rsz = ftell(fr);
+                fclose(fr);
+                if (rsz >= 1000000L)
+                    cd32_ext_ok = 1;
+            }
+        }
+        if (has_cd32_ext) *has_cd32_ext = cd32_ext_ok;
+    }
+
+    return found;
+}
+
 int vita_set_kickstart(int index, int load_rom)
 {
     if (index < 0 || index >= KICKSTART_ROM_COUNT)
         return 0;
 
-    static const char *subdirs[] = { "kickstarts", "roms", "" };
-    int found = 0;
-    romfile[0] = '\0';
-    for (int s = 0; s < 3 && !found; s++) {
-        for (int i = 0; i < 16 && vita_kickstart_aliases[index][i]; i++) {
-            char candidate[256];
-            if (subdirs[s][0] != '\0')
-                snprintf(candidate, sizeof(candidate), "%s/%s/%s", launchDir, subdirs[s], vita_kickstart_aliases[index][i]);
-            else
-                snprintf(candidate, sizeof(candidate), "%s/%s", launchDir, vita_kickstart_aliases[index][i]);
-            FILE *file = fopen(candidate, "rb");
-            if (file) {
-                fclose(file);
-                strncpy(romfile, candidate, sizeof(romfile) - 1);
-                romfile[sizeof(romfile) - 1] = '\0';
-                found = 1;
-                break;
-            }
-        }
-    }
-    if (!found)
-        snprintf(romfile, sizeof(romfile), "%s/kickstarts/%s", launchDir, kickstarts_rom_names[index]);
-
-    extfile[0] = '\0';
-    int ext_found = 0;
-    if (extended_rom_names[index][0] != '\0') {
-        for (int s = 0; s < 3 && !ext_found; s++) {
-            for (int i = 0; i < 16 && vita_extended_rom_aliases[index][i]; i++) {
-                char candidate[256];
-                if (subdirs[s][0] != '\0')
-                    snprintf(candidate, sizeof(candidate), "%s/%s/%s", launchDir, subdirs[s], vita_extended_rom_aliases[index][i]);
-                else
-                    snprintf(candidate, sizeof(candidate), "%s/%s", launchDir, vita_extended_rom_aliases[index][i]);
-                FILE *file = fopen(candidate, "rb");
-                if (file) {
-                    fclose(file);
-                    strncpy(extfile, candidate, sizeof(extfile) - 1);
-                    extfile[sizeof(extfile) - 1] = '\0';
-                    ext_found = 1;
-                    break;
-                }
-            }
-        }
-        if (!ext_found) {
-            snprintf(extfile, sizeof(extfile), "%s/kickstarts/%s", launchDir, extended_rom_names[index]);
-        }
-    }
+    int cd32_ext_ok = 0;
+    int found = vita_probe_kickstart_files(index, romfile, sizeof(romfile), extfile, sizeof(extfile), &cd32_ext_ok);
 
     if (!found) {
         kickstart_warning = 1;
@@ -495,24 +588,10 @@ int vita_set_kickstart(int index, int load_rom)
         return 0;
     }
 
-    if (index == 6) {
-        /* CD32 requires both main kickstart and extended ROM (or a 1MB combined image) */
-        int has_extended = ext_found;
-        if (!has_extended) {
-            FILE *fr = fopen(romfile, "rb");
-            if (fr) {
-                fseek(fr, 0, SEEK_END);
-                long rsz = ftell(fr);
-                fclose(fr);
-                if (rsz >= 1000000)
-                    has_extended = 1;
-            }
-        }
-        if (!has_extended) {
-            kickstart_warning = 1;
-            write_log("[VITA] CD32 Extended ROM missing (extfile=%s, romfile=%s)\n", extfile, romfile);
-            return 0;
-        }
+    if (index == 6 && !cd32_ext_ok) {
+        kickstart_warning = 1;
+        write_log("[VITA] CD32 Extended ROM missing (extfile=%s, romfile=%s)\n", extfile, romfile);
+        return 0;
     }
 
     if (load_rom)
@@ -523,37 +602,21 @@ int vita_set_kickstart(int index, int load_rom)
 
 int vita_kickstart_available(int index)
 {
-    static const char *subdirs[] = { "kickstarts", "roms", "" };
-    char candidate[256];
-
-    if (index < 0 || index >= KICKSTART_ROM_COUNT)
+    char rom_tmp[256];
+    char ext_tmp[256];
+    int cd32_ext_ok = 0;
+    if (!vita_probe_kickstart_files(index, rom_tmp, sizeof(rom_tmp), ext_tmp, sizeof(ext_tmp), &cd32_ext_ok))
         return 0;
-
-    for (int s = 0; s < 3; s++) {
-        for (int i = 0; i < 16 && vita_kickstart_aliases[index][i]; i++) {
-            if (subdirs[s][0] != '\0')
-                snprintf(candidate, sizeof(candidate), "%s/%s/%s", launchDir, subdirs[s], vita_kickstart_aliases[index][i]);
-            else
-                snprintf(candidate, sizeof(candidate), "%s/%s", launchDir, vita_kickstart_aliases[index][i]);
-            FILE *file = fopen(candidate, "rb");
-            if (file) {
-                fclose(file);
-                return 1;
-            }
-        }
-    }
-
-    snprintf(candidate, sizeof(candidate), "%s/kickstarts/%s", launchDir, kickstarts_rom_names[index]);
-    FILE *file = fopen(candidate, "rb");
-    if (file) {
-        fclose(file);
-        return 1;
-    }
-    return 0;
+    if (index == 6 && !cd32_ext_ok)
+        return 0;
+    return 1;
 }
 
 int vita_kickstart_ready(void)
 {
+    if (kickstart == 6) {
+        return vita_kickstart_available(6);
+    }
     if (romfile[0] != '\0') {
         FILE *file = fopen(romfile, "rb");
         if (file) {
@@ -600,7 +663,6 @@ static int vita_preset_kickstart(int media_type)
         }
         return 3;
     case 3:
-        if (vita_kickstart_available(6)) return 6;
         return 6;
     default:
         return -1;
@@ -612,8 +674,6 @@ int vita_apply_media_preset(int media_type)
     int target_ks = vita_preset_kickstart(media_type);
     if (target_ks < 0)
         return 0;
-    if (!vita_kickstart_available(target_ks))
-        return 0;
 
     ApplyAutomaticGamePreset(media_type);
     kickstart = target_ks;
@@ -623,8 +683,31 @@ int vita_apply_media_preset(int media_type)
         UpdateCPUModelSettings();
         UpdateChipsetSettings();
     }
-    vita_set_kickstart(kickstart, 0);
-    return kickstart_warning ? 0 : 1;
+    if (!vita_set_kickstart(kickstart, 0))
+        return 0;
+    return 1;
+}
+
+static int vita_try_load_media_config(int media_type)
+{
+    if (!has_media_config(media_type))
+        return 0;
+
+    char cd_backup[256] = "";
+    if (media_type == 3 && current_cd_image[0] != '\0') {
+        strncpy(cd_backup, current_cd_image, sizeof(cd_backup) - 1);
+        cd_backup[sizeof(cd_backup) - 1] = '\0';
+    }
+
+    if (media_type == 0) loadconfig(0);
+    else if (media_type == 1) loadconfig(2);
+    else if (media_type == 2) loadconfig(4);
+    else if (media_type == 3) {
+        loadconfig(6);
+        if (cd_backup[0] != '\0' && (!cdrom_is_inserted || strcasecmp(current_cd_image, cd_backup) != 0))
+            cdrom_open_image(cd_backup);
+    }
+    return 1;
 }
 
 void vita_view_floppy(VitaInputState *input, int *selected_item)
@@ -661,7 +744,7 @@ void vita_view_floppy(VitaInputState *input, int *selected_item)
             if (res == 1) {
                 if (*selected_item == 0) {
                     copy_drive_path(uae4all_image_file0, new_file);
-                    if (!emulating)
+                    if (!emulating && !vita_try_load_media_config(0))
                         vita_set_launch_media(0);
                 }
                 if (*selected_item == 1) copy_drive_path(uae4all_image_file1, new_file);
@@ -803,7 +886,8 @@ static void hdf_create_blank_into_slot(int slot)
     if (mainMenu_bootHD == 0)
         mainMenu_bootHD = 2;
     reset_hdConf();
-    vita_set_launch_media(1);
+    if (!vita_try_load_media_config(1))
+        vita_set_launch_media(1);
     gui_update();
 
     char msg[320];
@@ -1082,7 +1166,8 @@ void vita_view_hard_disk(VitaInputState *input, int *selected_item)
                 if (mainMenu_bootHD == 0)
                     mainMenu_bootHD = 2;
                 reset_hdConf();
-                vita_set_launch_media(1);
+                if (*selected_item != 0 || !vita_try_load_media_config(1))
+                    vita_set_launch_media(1);
                 gui_update();
             } else if (res == 2) {
                 hdf_files[*selected_item][0] = 0;
@@ -1502,11 +1587,22 @@ static int vita_whdload_launch_game(const char *game_name, int auto_run)
 
     strncpy(uae4all_hard_dir, vita_whdload_root(), 255);
     uae4all_hard_dir[255] = '\0';
-    vita_apply_media_preset(2);
-    mainMenu_bootHD = 1;
-    reset_hdConf();
-    vita_set_kickstart(kickstart, 0);
-    bReloadKickstart = 1;
+    if (has_media_config(2)) {
+        loadconfig(4);
+        strncpy(uae4all_hard_dir, vita_whdload_root(), 255);
+        uae4all_hard_dir[255] = '\0';
+        mainMenu_bootHD = 1;
+        reset_hdConf();
+        vita_set_kickstart(kickstart, 0);
+        bReloadKickstart = 1;
+        vita_mark_config_preserved();
+    } else {
+        vita_apply_media_preset(2);
+        mainMenu_bootHD = 1;
+        reset_hdConf();
+        vita_set_kickstart(kickstart, 0);
+        bReloadKickstart = 1;
+    }
 
     gui_update();
 
@@ -1795,6 +1891,7 @@ void vita_view_presets(VitaInputState *input, int *selected_item)
             UpdateChipsetSettings();
             int kickstart_loaded = vita_set_kickstart(kickstart, 0);
             bReloadKickstart = 1;
+            vita_mark_config_preserved();
             if (kickstart_loaded)
                 vita_show_message_box("Preset Applied", "Amiga 500 (OCS 1.3, 512K+512K RAM) configured! Press Save Game Configuration to save it.", "OK (X)");
             else if (vita_show_kickstart_missing_box("Amiga 500 requires Kickstart 1.3 ROM.", "kick13.rom / kick34005.A500", 0))
@@ -1814,6 +1911,7 @@ void vita_view_presets(VitaInputState *input, int *selected_item)
             UpdateChipsetSettings();
             int kickstart_loaded = vita_set_kickstart(kickstart, 0);
             bReloadKickstart = 1;
+            vita_mark_config_preserved();
             if (kickstart_loaded)
                 vita_show_message_box("Preset Applied", "Amiga 500+ (ECS 2.04, 1MB+1MB RAM) configured! Press Save Game Configuration to save it.", "OK (X)");
             else if (vita_show_kickstart_missing_box("Amiga 500+ requires Kickstart 2.04 ROM.", "kick20.rom / kick37175.A500", 1))
@@ -1833,6 +1931,7 @@ void vita_view_presets(VitaInputState *input, int *selected_item)
             UpdateChipsetSettings();
             int kickstart_loaded = vita_set_kickstart(kickstart, 0);
             bReloadKickstart = 1;
+            vita_mark_config_preserved();
             if (kickstart_loaded)
                 vita_show_message_box("Preset Applied", "Amiga 600 (ECS 2.05, 2MB Chip + 8MB Fast RAM) configured! Press Save Game Configuration to save it.", "OK (X)");
             else if (vita_show_kickstart_missing_box("Amiga 600 requires Kickstart 2.05 ROM.", "kick37350.A600 / kick205.rom", 2))
@@ -1853,6 +1952,7 @@ void vita_view_presets(VitaInputState *input, int *selected_item)
             ApplyA1200Profile();
             int kickstart_loaded = vita_set_kickstart(kickstart, 0);
             bReloadKickstart = 1;
+            vita_mark_config_preserved();
             if (kickstart_loaded)
                 vita_show_message_box("Preset Applied", "Amiga 1200 (AGA 3.1, 68020 2MB+4MB RAM) configured! Press Save Game Configuration to save it.", "OK (X)");
             else if (vita_show_kickstart_missing_box("Amiga 1200 requires Kickstart 3.1 ROM.", "kick31.rom / kick40068.A1200", 3))
@@ -1869,6 +1969,7 @@ void vita_view_presets(VitaInputState *input, int *selected_item)
             UpdateChipsetSettings();
             int kickstart_loaded = vita_set_kickstart(kickstart, 0);
             bReloadKickstart = 1;
+            vita_mark_config_preserved();
             if (kickstart_loaded)
                 vita_show_message_box("Preset Applied", "Amiga CD32 (Akiko, CD32 Kickstart + Extended ROM) configured! Press Save Game Configuration to save it.", "OK (X)");
             else
@@ -1888,6 +1989,7 @@ void vita_view_presets(VitaInputState *input, int *selected_item)
             UpdateChipsetSettings();
             int kickstart_loaded = vita_set_kickstart(kickstart, 0);
             bReloadKickstart = 1;
+            vita_mark_config_preserved();
             if (kickstart_loaded)
                 vita_show_message_box("Preset Applied", "Custom ROM (68020 AGA, 2MB Chip + 8MB Fast RAM) configured! Press Save Game Configuration to save it.", "OK (X)");
             else if (vita_show_kickstart_missing_box("Custom Kickstart ROM was not found.", "kickcustom.rom / custom.rom", 5))
@@ -1912,7 +2014,7 @@ void vita_view_presets(VitaInputState *input, int *selected_item)
         { "Amiga 500+ (Enhanced ECS 2.04)", "68000 7MHz | Kickstart 2.04 | 1MB Chip + 1MB Fast RAM", "ECS", "Recommended for late ECS titles and productivity software" },
         { "Amiga 600 (Enhanced ECS 2.05)", "68000 7MHz | Kickstart 2.05 | 2MB Chip + 8MB Fast RAM", "ECS", "Recommended for Amiga 600 games and ECS software" },
         { "Amiga 1200 (Advanced AGA 3.1)", "68020 14MHz | Kickstart 3.1 | 2MB Chip + 4MB Fast RAM", "AGA", "Recommended for AGA games (Alien Breed 3D, Slam Tilt, Gloom)" },
-        { "Amiga CD32 (Console CD Mode)", "68020 14MHz | Kickstart 3.1 CD32 | 2MB Chip + 8MB Fast RAM + Akiko", "CD32", "Recommended for Amiga CD32 ISO, CUE and CHD disc images" },
+        { "Amiga CD32 (Console CD Mode)", "68020 14MHz | Kickstart 3.1 CD32 | 2MB Chip RAM + Akiko", "CD32", "Recommended for Amiga CD32 ISO, CUE and CHD disc images" },
         { "Amiga Custom (Custom ROM)", "68020 14MHz | Custom Kickstart | 2MB Chip + 8MB Fast RAM", "CUST", "Uses kickcustom.rom / custom.rom in ux0:/data/uae4all/kickstarts/" }
     };
 
@@ -2261,6 +2363,8 @@ void vita_view_hardware(VitaInputState *input, int *selected_item)
                     vita_show_message_box("MIDI Synth", "Serial MIDI capture enabled. Games writing to SERDAT / serial port will play through the built-in synthesizer.", "OK (X)");
                 break;
         }
+        if (*selected_item <= 9)
+            vita_mark_config_preserved();
     }
 
     float card_x = 20.0f;
@@ -2374,13 +2478,19 @@ void vita_view_cd32(VitaInputState *input, int *selected_item)
         input->pressed = 0;
         if (res == 1) {
             if (cdrom_open_image(new_file)) {
-                ApplyCd32Profile();
                 mainMenu_whdload_game[0] = 0;
                 vita_eject_all_floppies();
+                int loaded_cfg = vita_try_load_media_config(3);
+                if (!loaded_cfg) {
+                    ApplyCd32Profile();
+                    vita_mark_config_preserved();
+                }
                 int ks_loaded = vita_set_kickstart(kickstart, 0);
                 bReloadKickstart = 1;
                 if (!ks_loaded)
                     vita_show_kickstart_missing_box("CD inserted, but Amiga CD32 Kickstart & Extended ROM are missing.", "kick40060.CD32 + .ext", 4);
+                else if (loaded_cfg)
+                    vita_show_message_box("CD32 Config Loaded", "CD image inserted and saved game configuration loaded.", "OK (X)");
                 else if (cdrom_get_disc_count() > 1)
                     vita_show_message_box("CD32 Playlist", "M3U playlist inserted and CD32 profile applied.", "OK (X)");
                 else
@@ -2406,12 +2516,14 @@ void vita_view_cd32(VitaInputState *input, int *selected_item)
         vita_eject_all_floppies();
         vita_set_kickstart(kickstart, 0);
         bReloadKickstart = 1;
+        vita_mark_config_preserved();
         vita_show_message_box("CD32 Preset", "Amiga CD32 profile applied.", "OK (X)");
         input->pressed = 0;
     }
     if (input->pressed & SCE_CTRL_SQUARE && *selected_item == 3) {
         ApplyCd32Profile();
         bReloadKickstart = 1;
+        vita_mark_config_preserved();
         vita_show_message_box("CD32 Preset", "Amiga CD32 profile applied.", "OK (X)");
         input->pressed = 0;
     }
@@ -3607,15 +3719,18 @@ void vita_view_system(VitaInputState *input, int *selected_item)
     }
     if (input->pressed & SCE_CTRL_CROSS) {
         switch (*selected_item) {
-            case 0:
-                if (uae4all_image_file0[0]) {
-                    saveconfig(0);
-                    saveconfig(1);
-                } else {
-                    saveconfig(1);
-                }
-                vita_show_message_box("Config Saved", "Configuration saved successfully for current game.", "OK (X)");
+            case 0: {
+                int has_game_media = uae4all_image_file0[0] != '\0' ||
+                                     (mainMenu_bootHD == 2 && uae4all_hard_file0[0] != '\0') ||
+                                     (mainMenu_bootHD == 1 && (mainMenu_whdload_game[0] != '\0' || uae4all_hard_dir[0] != '\0')) ||
+                                     current_cd_image[0] != '\0';
+                int ok = has_game_media ? saveconfig(0) : saveconfig(1);
+                if (ok)
+                    vita_show_message_box("Config Saved", "Configuration saved successfully for current game.", "OK (X)");
+                else
+                    vita_show_message_box("Save Error", "Failed to save game configuration.", "OK (X)");
                 break;
+            }
             case 1: {
                 int res = saveconfig(4);
                 if (res == 1)
@@ -3630,7 +3745,8 @@ void vita_view_system(VitaInputState *input, int *selected_item)
                     strncpy(config_load_filename, load_path, sizeof(config_load_filename) - 1);
                     config_load_filename[sizeof(config_load_filename) - 1] = '\0';
                     loadconfig(5);
-                    vita_set_kickstart(kickstart, 1);
+                    if (kickstart != 4 || uae4all_init_rom(romfile) == -1)
+                        vita_set_kickstart(kickstart, 1);
                     bReloadKickstart = 1;
                     UpdateChipsetSettings();
                     UpdateCPUModelSettings();
@@ -3643,12 +3759,15 @@ void vita_view_system(VitaInputState *input, int *selected_item)
                 break;
             }
             case 3:
-                saveconfig(1);
-                vita_show_message_box("Default Saved", "Configuration saved as default (uaeconfig.conf).", "OK (X)");
+                if (saveconfig(1))
+                    vita_show_message_box("Default Saved", "Configuration saved as default (uaeconfig.conf).", "OK (X)");
+                else
+                    vita_show_message_box("Save Error", "Failed to save uaeconfig.conf.", "OK (X)");
                 break;
             case 4:
                 loadconfig(1);
-                vita_set_kickstart(kickstart, 1);
+                if (kickstart != 4 || uae4all_init_rom(romfile) == -1)
+                    vita_set_kickstart(kickstart, 1);
                 bReloadKickstart = 1;
                 UpdateChipsetSettings();
                 UpdateCPUModelSettings();
@@ -3702,7 +3821,7 @@ void vita_view_system(VitaInputState *input, int *selected_item)
                 }
                 break;
             case 11:
-                if (vita_show_confirm_box("About", "Open UAE4All2 HD v1.15 and credits?", "Yes", "No")) {
+                if (vita_show_confirm_box("About", "Open UAE4All2 HD v1.16 and credits?", "Yes", "No")) {
                     vita_show_about_box();
                 }
                 break;
@@ -3736,7 +3855,7 @@ void vita_view_system(VitaInputState *input, int *selected_item)
         "Reboot Amiga Emulation",
         "Take Screenshot",
         "FTP File Transfer",
-        "About UAE4All2 HD v1.15",
+        "About UAE4All2 HD v1.16",
         "PS Vita CPU Clock Profile",
         "Check for Updates"
     };
@@ -4076,7 +4195,8 @@ static int vita_lib_prepare_row(int row_index)
         if (!vita_whdload_launch_game(name, 0))
             return -1;
 
-        vita_set_launch_media(2);
+        if (!has_media_config(2))
+            vita_set_launch_media(2);
         snprintf(s_lib_status, sizeof(s_lib_status), "WHDLoad game ready: %s", name);
         return 1;
     }
@@ -4113,10 +4233,10 @@ static int vita_lib_prepare_row(int row_index)
         if (mainMenu_drives < slot + 1)
             mainMenu_drives = slot + 1;
 
-        vita_set_launch_media(0);
-
         copy_drive_path(drives[slot], entry->path);
         mainMenu_whdload_game[0] = '\0';
+        if (slot != 0 || !vita_try_load_media_config(0))
+            vita_set_launch_media(0);
         whdload_mark_recent(row->label);
         gui_update();
         snprintf(s_lib_status, sizeof(s_lib_status), "Inserted in DF%d: %s", slot, row->label);
@@ -4150,7 +4270,8 @@ static int vita_lib_prepare_row(int row_index)
         mainMenu_whdload_game[0] = '\0';
         mainMenu_bootHD = 2;
         reset_hdConf();
-        vita_set_launch_media(1);
+        if (slot != 0 || !vita_try_load_media_config(1))
+            vita_set_launch_media(1);
         whdload_mark_recent(row->label);
         gui_update();
         snprintf(s_lib_status, sizeof(s_lib_status), "Mounted in HDF%d: %s", slot + 1, row->label);
@@ -4163,7 +4284,8 @@ static int vita_lib_prepare_row(int row_index)
 
         mainMenu_whdload_game[0] = '\0';
         vita_eject_all_floppies();
-        vita_set_launch_media(3);
+        if (!vita_try_load_media_config(3))
+            vita_set_launch_media(3);
         whdload_mark_recent(row->label);
         gui_update();
         snprintf(s_lib_status, sizeof(s_lib_status), "CD32 image mounted: %s", row->label);
@@ -4181,7 +4303,8 @@ static int vita_lib_prepare_row(int row_index)
         if (!vita_whdload_launch_game(installed, 0))
             return -1;
 
-        vita_set_launch_media(2);
+        if (!has_media_config(2))
+            vita_set_launch_media(2);
         snprintf(s_lib_status, sizeof(s_lib_status), "Installed and ready: %s", installed);
         return 1;
     }
@@ -4214,10 +4337,46 @@ void vita_view_library(VitaInputState *input, int *selected_item)
         s_lib_watch_alert = 0;
     }
 
+    static const char *filter_pills[VITA_LIBRARY_FILTERS] = {
+        "ALL", "FAV", "RECENT", "FLOPPY", "WHDLOAD", "HDF", "CD32", "LHA"
+    };
+    const float filter_bar_x = 20.0f;
+    const float filter_bar_y = VITA_LIST_START_Y - 2.0f;
+    const float filter_bar_w = (float)VITA_SCREEN_W - 40.0f;
+    const float filter_gap = 6.0f;
+    const float filter_pill_w = (filter_bar_w - (float)(VITA_LIBRARY_FILTERS - 1) * filter_gap) / (float)VITA_LIBRARY_FILTERS;
+    const float filter_pill_h = 26.0f;
+
     if (input->pressed & SCE_CTRL_SELECT) {
         s_lib_filter = (s_lib_filter + 1) % VITA_LIBRARY_FILTERS;
         *selected_item = 0;
         vita_lib_rebuild_rows();
+    }
+
+    if (input->touch_tap && input->touch_y >= filter_bar_y - 2.0f && input->touch_y <= filter_bar_y + filter_pill_h + 2.0f) {
+        for (int k = 0; k < VITA_LIBRARY_FILTERS; k++) {
+            float px = filter_bar_x + (float)k * (filter_pill_w + filter_gap);
+            if (input->touch_x >= px && input->touch_x <= px + filter_pill_w) {
+                if (s_lib_filter != k) {
+                    s_lib_filter = k;
+                    *selected_item = 0;
+                    vita_lib_rebuild_rows();
+                }
+                break;
+            }
+        }
+    }
+
+    for (int k = 0; k < VITA_LIBRARY_FILTERS; k++) {
+        float px = filter_bar_x + (float)k * (filter_pill_w + filter_gap);
+        bool active_pill = (s_lib_filter == k);
+        unsigned int pill_bg = active_pill
+            ? ((k == VITA_LIB_FILTER_LHA) ? VITA_COLOR_AMIGA_ORANGE : VITA_COLOR_ACTIVE_PILL)
+            : VITA_COLOR_CARD;
+        unsigned int pill_border = active_pill ? VITA_COLOR_TEXT_WHITE : VITA_COLOR_CARD_BORDER;
+        unsigned int pill_txt = active_pill ? VITA_COLOR_TEXT_WHITE : VITA_COLOR_TEXT_MUTED;
+        vita_draw_card_custom(px, filter_bar_y, filter_pill_w, filter_pill_h, pill_bg, pill_border);
+        vita_draw_text_centered(px + filter_pill_w * 0.5f, filter_bar_y + 6.0f, pill_txt, 0.78f, filter_pills[k]);
     }
 
     int total_items = s_lib_row_count;
@@ -4226,7 +4385,7 @@ void vita_view_library(VitaInputState *input, int *selected_item)
 
     float card_x = 20.0f;
     float card_w = 560.0f;
-    const float start_y = VITA_LIST_START_Y;
+    const float start_y = filter_bar_y + filter_pill_h + 6.0f;
     const float item_h = 44.0f;
     const float item_gap = 6.0f;
     const int visible_items = vita_list_visible_rows(start_y, item_h, item_gap);
@@ -4413,7 +4572,7 @@ void vita_view_library(VitaInputState *input, int *selected_item)
     float art_x = preview_x + 16.0f;
     float art_y = preview_y + 44.0f;
     float art_w = preview_w - 32.0f;
-    float art_h = 226.0f;
+    float art_h = 198.0f;
 
     if (s_whdload_cover) {
         float surf_w = (float)s_whdload_cover->w;
@@ -4447,21 +4606,21 @@ void vita_view_library(VitaInputState *input, int *selected_item)
     const char *type_label = "UNKNOWN";
 
     bool sel_fav = has_sel && whdload_is_favorite(sel_title);
-    vita_draw_text(preview_x + 16.0f, preview_y + 276.0f, VITA_COLOR_TEXT_DIM, 0.75f,
+    vita_draw_text(preview_x + 16.0f, preview_y + 248.0f, VITA_COLOR_TEXT_DIM, 0.75f,
         sel_fav ? "TITLE  -  FAVOURITE" : "TITLE");
     if (sel_fav) {
         vita_truncate_text(sel_title, preview_w - 46.0f, 0.98f, title_buf, sizeof(title_buf));
-        vita_draw_text(preview_x + 16.0f, preview_y + 292.0f, VITA_COLOR_ACCENT_GOLD, 0.98f, "*");
-        vita_draw_text(preview_x + 31.0f, preview_y + 292.0f, VITA_COLOR_TEXT_WHITE, 0.98f, title_buf);
+        vita_draw_text(preview_x + 16.0f, preview_y + 264.0f, VITA_COLOR_ACCENT_GOLD, 0.98f, "*");
+        vita_draw_text(preview_x + 31.0f, preview_y + 264.0f, VITA_COLOR_TEXT_WHITE, 0.98f, title_buf);
     } else {
         vita_truncate_text(sel_title, preview_w - 32.0f, 0.98f, title_buf, sizeof(title_buf));
-        vita_draw_text(preview_x + 16.0f, preview_y + 292.0f, VITA_COLOR_TEXT_WHITE, 0.98f, title_buf);
+        vita_draw_text(preview_x + 16.0f, preview_y + 264.0f, VITA_COLOR_TEXT_WHITE, 0.98f, title_buf);
     }
 
     vita_library_kind_label_for(sel_kind, &type_label);
     snprintf(type_buf, sizeof(type_buf), "%s", type_label);
-    vita_draw_badge(preview_x + 16.0f, preview_y + 332.0f, type_buf, vita_lib_badge_color(sel_kind), VITA_COLOR_TEXT_WHITE);
-    vita_draw_hint_item(preview_x + preview_w - 160.0f, preview_y + 334.0f, VITA_BTN_CROSS, "LAUNCH");
+    vita_draw_badge(preview_x + 16.0f, preview_y + 304.0f, type_buf, vita_lib_badge_color(sel_kind), VITA_COLOR_TEXT_WHITE);
+    vita_draw_hint_item(preview_x + preview_w - 160.0f, preview_y + 306.0f, VITA_BTN_CROSS, "LAUNCH");
 
     if (has_sel && s_lib_rows[*selected_item].source == 0) {
         const VitaLibraryEntry *entry = vita_library_entry(s_lib_rows[*selected_item].index);
@@ -4471,19 +4630,19 @@ void vita_view_library(VitaInputState *input, int *selected_item)
         vita_lib_format_size(entry ? entry->size : 0, size_buf, sizeof(size_buf));
         snprintf(info_buf, sizeof(info_buf), "%s  |  %s", size_buf, entry ? entry->path : "");
         vita_truncate_text(info_buf, preview_w - 32.0f, 0.76f, title_buf, sizeof(title_buf));
-        vita_draw_text(preview_x + 16.0f, preview_y + 360.0f, VITA_COLOR_TEXT_MUTED, 0.76f, title_buf);
+        vita_draw_text(preview_x + 16.0f, preview_y + 334.0f, VITA_COLOR_TEXT_MUTED, 0.76f, title_buf);
     } else if (has_sel) {
         char info_buf[128];
 
         snprintf(info_buf, sizeof(info_buf), "Installed WHDLoad game  |  A1200 AGA Kickstart 3.1");
         vita_truncate_text(info_buf, preview_w - 32.0f, 0.76f, title_buf, sizeof(title_buf));
-        vita_draw_text(preview_x + 16.0f, preview_y + 360.0f, VITA_COLOR_TEXT_MUTED, 0.76f, title_buf);
+        vita_draw_text(preview_x + 16.0f, preview_y + 334.0f, VITA_COLOR_TEXT_MUTED, 0.76f, title_buf);
     }
 
     if (s_lib_status[0] != '\0') {
         char status_buf[160];
         vita_truncate_text(s_lib_status, preview_w - 32.0f, 0.78f, status_buf, sizeof(status_buf));
-        vita_draw_text(preview_x + 16.0f, preview_y + 382.0f, VITA_COLOR_AMIGA_GREEN, 0.78f, status_buf);
+        vita_draw_text(preview_x + 16.0f, preview_y + 356.0f, VITA_COLOR_AMIGA_GREEN, 0.78f, status_buf);
     }
 }
 

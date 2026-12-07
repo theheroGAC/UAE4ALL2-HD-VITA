@@ -14,7 +14,7 @@
 #include "library_manager.h"
 
 #define VITA_LIBRARY_MAGIC      "UAE4ALL-LIBRARY"
-#define VITA_LIBRARY_VERSION    6
+#define VITA_LIBRARY_VERSION    7
 #define VITA_LIBRARY_MAX_DEPTH  8
 #define VITA_LIBRARY_ZIP_TAIL   (64 * 1024)
 #define VITA_LIBRARY_MAX_COUNT  999999
@@ -894,6 +894,28 @@ static int lib_rebuild(void)
     lib_build_roots();
     for (int i = 0; i < s_lib_root_count && !s_lib_abort; i++)
         lib_scan_dir(s_lib_roots[i], 0, VITA_LIBRARY_MAX_DEPTH);
+
+    static const char *extra_whd_lha_dirs[] = {
+        "ux0:/data/uae4all/whdload",
+        "uma0:/data/uae4all/whdload",
+        NULL
+    };
+    for (int i = 0; extra_whd_lha_dirs[i] && !s_lib_abort; i++) {
+        SceUID dfd = sceIoDopen(extra_whd_lha_dirs[i]);
+        if (dfd >= 0) {
+            SceIoDirent entry;
+            while (s_lib_count < VITA_LIBRARY_MAX && sceIoDread(dfd, &entry) > 0) {
+                if (entry.d_name[0] == '.') continue;
+                int kind = vita_library_kind_from_ext(entry.d_name);
+                if (kind == VITA_LIB_KIND_LHA) {
+                    char full[VITA_LIBRARY_PATH_LEN];
+                    snprintf(full, sizeof(full), "%s/%s", extra_whd_lha_dirs[i], entry.d_name);
+                    lib_store(full, (unsigned long long)entry.d_stat.st_size, kind);
+                }
+            }
+            sceIoDclose(dfd);
+        }
+    }
 
     if (s_lib_count > 1)
         qsort(s_lib_entries, s_lib_count, sizeof(VitaLibraryEntry), lib_compare_entries);

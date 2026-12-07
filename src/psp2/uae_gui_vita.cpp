@@ -1504,7 +1504,7 @@ void vita_show_about_box(void)
 {
     static const CreditLine credits[] = {
         { "UAE4ALL2 HD Vita", CR_TITLE },
-        { "Version 1.15 - Amiga Emulator for PS Vita", CR_SUBTITLE },
+        { "Version 1.16 - Amiga Emulator for PS Vita", CR_SUBTITLE },
         { "", CR_EMPTY },
         { "A high-definition port of the classic UAE4ALL Amiga emulator,", CR_TEXT },
         { "now with WHDLoad, HDF, IPF and CD32 support on the Vita.", CR_TEXT },
@@ -1604,7 +1604,7 @@ void vita_show_about_box(void)
         rot_x += 0.045f;
         rot_y += 0.065f;
         vita_draw_boing_ball_3d(dx + 46.0f, dy + 40.0f, 24.0f, rot_x, rot_y);
-        vita_draw_text(dx + 92.0f, dy + 20.0f, VITA_COLOR_AMIGA_RED, 1.15f, "UAE4ALL2 HD Vita v1.15");
+        vita_draw_text(dx + 92.0f, dy + 20.0f, VITA_COLOR_AMIGA_RED, 1.15f, "UAE4ALL2 HD Vita v1.16");
         vita_draw_text(dx + 92.0f, dy + 44.0f, VITA_COLOR_AMIGA_ORANGE, 0.85f, "About & Credits - WHDLoad Edition");
 
         vita_draw_rounded_rect_outline(dx + 16.0f, dy + 76.0f, dw - 32.0f, 1.0f, 0.0f, 1.0f, VITA_COLOR_CARD_BORDER);
@@ -1879,9 +1879,15 @@ int vita_show_kickstart_missing_box(const char *subtitle, const char *required_h
                         romfile[sizeof(romfile) - 1] = '\0';
                         strncpy(custom_kickrom, rom_path, sizeof(custom_kickrom) - 1);
                         custom_kickrom[sizeof(custom_kickrom) - 1] = '\0';
-                        kickstart = 4;
-                        kickstart_warning = 0;
-                        return 1;
+                        if (highlight_model == 4 || kickstart == 6) {
+                            kickstart = 6;
+                            if (vita_set_kickstart(6, 1))
+                                return 1;
+                        } else {
+                            kickstart = 4;
+                            kickstart_warning = 0;
+                            return 1;
+                        }
                     } else {
                         vita_show_message_box("Invalid Kickstart", "Selected file could not be loaded as an Amiga Kickstart ROM.", "OK (X)");
                     }
@@ -2922,10 +2928,19 @@ int run_overlay_vita(void)
 }
 
 static int s_launch_media_override = -1;
+static int s_config_preserved = 0;
 
 void vita_set_launch_media(int media)
 {
     s_launch_media_override = media;
+    if (media >= 0)
+        s_config_preserved = 0;
+}
+
+void vita_mark_config_preserved(void)
+{
+    s_launch_media_override = -1;
+    s_config_preserved = 1;
 }
 
 static int vita_start_action_impl(int force_restart)
@@ -2943,12 +2958,6 @@ static int vita_start_action_impl(int force_restart)
     if (s_launch_media_override >= 0) {
         automatic_media = s_launch_media_override;
         s_launch_media_override = -1;
-        media_prepared = 1;
-    } else if (s_active_tab == VITA_TAB_FLOPPY && (uae4all_image_file0[0] != '\0' || uae4all_image_file1[0] != '\0')) {
-        automatic_media = 0;
-        media_prepared = 1;
-    } else if (s_active_tab == VITA_TAB_HARD_DISK && (uae4all_hard_file0[0] != '\0' || uae4all_hard_file1[0] != '\0')) {
-        automatic_media = 1;
         media_prepared = 1;
     } else if (current_cd_image[0] != '\0' || cdrom_is_inserted)
         automatic_media = 3;
@@ -2987,7 +2996,7 @@ static int vita_start_action_impl(int force_restart)
         cdrom_audio_stop();
     }
 
-    if (automatic_media >= 0 && (media_prepared || !emulating)) {
+    if (automatic_media >= 0 && media_prepared && !s_config_preserved) {
         if (automatic_media == 0)
             media_reboot = vita_prepare_floppy_media(!emulating);
         else {
@@ -2995,9 +3004,19 @@ static int vita_start_action_impl(int force_restart)
             if (eject_result != 3)
                 media_reboot = 1;
         }
+    } else if (automatic_media == 3 && kickstart != 6 && !s_config_preserved) {
+        vita_apply_media_preset(3);
+        media_reboot = 1;
     }
 
-    if (automatic_media >= 0 && !vita_kickstart_ready()) {
+    if (automatic_media == 3) {
+        if (!vita_kickstart_ready()) {
+            kickstart = 6;
+            vita_set_kickstart(6, 0);
+            if (!vita_kickstart_ready())
+                kickstart_warning = 1;
+        }
+    } else if (automatic_media >= 0 && !vita_kickstart_ready()) {
         static const int preferred_order[] = { 1, 3, 14, 12, 16, 13, 15, 2, 11, 0, 9, 10, 6, 17, 4, 5, 7, 8 };
         for (int k = 0; k < KICKSTART_ROM_COUNT; k++) {
             int idx = preferred_order[k];
