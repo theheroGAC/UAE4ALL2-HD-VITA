@@ -116,6 +116,7 @@ extern int auto_display_needs_clear;
 extern struct AutoDisplayRect autoDisplayRect;
 #if defined(__PSP2__)
 #include "psp2/vita_filters.h"
+extern int mainMenu_shader;
 #endif
 #endif
 
@@ -170,9 +171,13 @@ static void draw_osd_message(SDL_Surface *surface)
     if (mainMenu_displayAuto && autoDisplayRect.valid && autoDisplayRect.width > 0) {
 #if defined(__PSP2__)
         if (vita_filters_is_active()) {
-            int ow = 0, oh = 0;
-            vita_filters_get_output_size(&ow, &oh);
-            active_w = ow;
+            if (mainMenu_shader >= 3 && mainMenu_shader <= 5) {
+                active_w = surface->w;
+            } else {
+                int ow = 0, oh = 0;
+                vita_filters_get_output_size(&ow, &oh);
+                active_w = ow;
+            }
         } else
 #endif
         {
@@ -291,6 +296,19 @@ void OSD_TriggerDiskSwap(int disk_number, bool is_error)
     s_osd_visible = true;
 }
 
+static void erase_osd_led_if_needed(SDL_Surface *surface, SDL_Rect *dirty_rect, int *needs_erase)
+{
+    if (!*needs_erase)
+        return;
+    if (dirty_rect->w > 0 && dirty_rect->h > 0)
+        SDL_FillRect(surface, dirty_rect, 0);
+    *needs_erase = 0;
+#if defined(__PSP2__)
+    if (vita_filters_is_active())
+        vita_filters_reset_clear();
+#endif
+}
+
 void OSD_Render(SDL_Surface *surface)
 {
     Uint32 elapsed;
@@ -303,12 +321,18 @@ void OSD_Render(SDL_Surface *surface)
                        surface->w, surface->h, surface->format ? (int)surface->format->BitsPerPixel : -1, s_osd_visible ? 1 : 0);
         }
     }
+    static SDL_Rect s_led_dirty_rect = {};
+    static int s_led_needs_erase = 0;
     draw_osd_message(surface);
-    if (!s_osd_visible) return;
+    if (!s_osd_visible) {
+        erase_osd_led_if_needed(surface, &s_led_dirty_rect, &s_led_needs_erase);
+        return;
+    }
 
     elapsed = SDL_GetTicks() - s_osd_start_ticks;
     if (elapsed >= 2500) {
         s_osd_visible = false;
+        erase_osd_led_if_needed(surface, &s_led_dirty_rect, &s_led_needs_erase);
         return;
     }
 
@@ -325,6 +349,8 @@ void OSD_Render(SDL_Surface *surface)
     dst_rect.y = (Sint16)target_y;
     dst_rect.w = (Uint16)target_w;
     dst_rect.h = (Uint16)target_h;
+    s_led_dirty_rect = dst_rect;
+    s_led_needs_erase = 1;
 
     Uint8 r = 0, g = 255, b = 0, a = 200;
     if (s_osd_error) {

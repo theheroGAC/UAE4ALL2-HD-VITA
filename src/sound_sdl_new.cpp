@@ -43,9 +43,10 @@ int changed_produce_sound=0;
 
 unsigned int sound_rate=DEFAULT_SOUND_FREQ;
 
-#define SOUND_USE_SEMAPHORES
-#define SOUND_BUFFERS_COUNT 4
-static uae_u16 sndbuffer[SOUND_BUFFERS_COUNT][SNDBUFFER_LEN*DEFAULT_SOUND_CHANNELS+32] UAE4ALL_ALIGN;
+#define SOUND_BUFFERS_COUNT 8
+#define SOUND_BUFFERS_MASK (SOUND_BUFFERS_COUNT - 1)
+#define SOUND_TARGET_QUEUED 3
+static uae_u16 sndbuffer[SOUND_BUFFERS_COUNT][SNDBUFFER_LEN*2+32] UAE4ALL_ALIGN;
 unsigned n_callback_sndbuff, n_render_sndbuff;
 uae_u16 *sndbufpt = sndbuffer[0];
 uae_u16 *render_sndbuff = sndbuffer[0];
@@ -84,9 +85,9 @@ void sound_default_evtime(void)
 {
 	int pal = beamcon0 & 0x20;
 	if (pal)
-		scaled_sample_evtime=(MAXHPOS_PAL*313*VBLANK_HZ_PAL*CYCLE_UNIT)/sound_rate;
+		scaled_sample_evtime = (unsigned long)(((uae_u64)MAXHPOS_PAL * MAXVPOS_PAL * VBLANK_HZ_PAL * CYCLE_UNIT + sound_rate / 2) / sound_rate);
 	else
-		scaled_sample_evtime=(MAXHPOS_NTSC*MAXVPOS_NTSC*VBLANK_HZ_NTSC*CYCLE_UNIT)/sound_rate + 1;
+		scaled_sample_evtime = (unsigned long)(((uae_u64)MAXHPOS_NTSC * MAXVPOS_NTSC * VBLANK_HZ_NTSC * CYCLE_UNIT + sound_rate / 2) / sound_rate);
 
 	schedule_audio();
 }
@@ -94,43 +95,44 @@ void sound_default_evtime(void)
 
 static int s_oldrate = 0, s_oldbits = 0, s_oldstereo = 0;
 static int sound_thread_active = 0, sound_thread_exit = 0;
-static uae_sem_t sound_sem, callback_sem;
+static uae_sem_t callback_sem = NULL;
+static unsigned int snd_wr_seq = 0;
+static unsigned int snd_rd_seq = 0;
+static int snd_waiting = 0;
 
 #define MIN(X,Y) ((X) < (Y) ? (X) : (Y))
-static int cnt = 0;
 
 static void sound_thread_mixer(void *ud, Uint8 *stream, int len)
 {
 	if (sound_thread_exit) return;
-	int sem_val;
 	sound_thread_active = 1;
-	/*
-	// Sound is choppy, arrgh
-	sem_getvalue(&sound_sem, &sem_val);
-	while (sem_val > 1)
-	{
-		//printf("skip %i (%i)\n", cnt, sem_val);
-		uae_sem_wait(&sound_sem);
-		cnt++;
-		sem_getvalue(&sound_sem, &sem_val);
-	}
-	*/
 
-#ifdef SOUND_USE_SEMAPHORES
-	uae_sem_wait(&sound_sem);
-	uae_sem_post(&callback_sem);
-#endif
-	cnt++;
-	//__android_log_print(ANDROID_LOG_INFO, "UAE4ALL2","Sound callback cnt %d buf %d\n", cnt, cnt%SOUND_BUFFERS_COUNT);
-#ifdef __SWITCH__
-	int copied = MIN(SNDBUFFER_LEN * 2, len);
-	int channels = 2;
-	memcpy(stream, sndbuffer[cnt%SOUND_BUFFERS_COUNT], copied);
-#else
 	int channels = mainMenu_soundStereo ? 2 : 1;
 	int copied = MIN(mainMenu_soundStereo ? SNDBUFFER_LEN * 2 : SNDBUFFER_LEN, len);
-	memcpy(stream, sndbuffer[cnt%SOUND_BUFFERS_COUNT], copied);
-#endif
+	unsigned int wr = __atomic_load_n(&snd_wr_seq, __ATOMIC_ACQUIRE);
+	unsigned int rd = snd_rd_seq;
+	unsigned int avail = wr - rd;
+	if (avail > 0) {
+		if (avail >= SOUND_BUFFERS_COUNT) {
+			rd = wr - SOUND_TARGET_QUEUED;
+		}
+		memcpy(stream, sndbuffer[rd & SOUND_BUFFERS_MASK], copied);
+		rd++;
+		__atomic_store_n(&snd_rd_seq, rd, __ATOMIC_RELEASE);
+		if (copied < len)
+			memset(stream + copied, 0, len - copied);
+		if ((int)(wr - rd) < SOUND_TARGET_QUEUED && __atomic_exchange_n(&snd_waiting, 0, __ATOMIC_ACQ_REL)) {
+			if (callback_sem)
+				uae_sem_post(&callback_sem);
+		}
+	} else {
+		memset(stream, 0, len);
+		if (__atomic_exchange_n(&snd_waiting, 0, __ATOMIC_ACQ_REL)) {
+			if (callback_sem)
+				uae_sem_post(&callback_sem);
+		}
+	}
+
 	cdrom_mix_audio((uae_s16 *)stream, copied / (channels * 2), channels, sound_rate);
 	disk_sound_mix((uae_s16 *)stream, copied / (channels * 2), channels, sound_rate);
 	midi_synth_mix((int16_t *)stream, copied / (channels * 2), channels, (int)sound_rate);
@@ -148,15 +150,6 @@ static int gp2x_start_sound(int rate, int bits, int stereo)
 	unsigned int bsize;
 	static int audioOpened = 0;
 
-	if (!sound_thread_active)
-	{
-		// init sem, start sound thread
-		printf("starting sound thread..\n");
-		uae_sem_init(&sound_sem, 0, 0);
-		uae_sem_init(&callback_sem, 0, 0);
-//		if (ret != 0) printf("uae_sem_init() failed: %i, errno=%i\n", ret, errno);
-	}
-
 	// if no settings change, we don't need to do anything
 	if (rate == s_oldrate && s_oldbits == bits && s_oldstereo == stereo)
 	   return 0;
@@ -169,14 +162,21 @@ static int gp2x_start_sound(int rate, int bits, int stereo)
 		//safely stop sound
 		SDL_PauseAudio(1);
 		sound_thread_exit = 1;
-		uae_sem_post(&sound_sem);
-		SDL_Delay(333);
+		if (callback_sem)
+			uae_sem_post(&callback_sem);
+		SDL_Delay(50);
 		SDL_CloseAudio();
 		sound_thread_exit=0;
 #else
 		return 0;
 #endif
 	}
+
+	if (callback_sem) {
+		uae_sem_destroy(&callback_sem);
+		callback_sem = NULL;
+	}
+	uae_sem_init(&callback_sem, 0, 0);
 
 	SDL_AudioSpec as;
 	memset(&as, 0, sizeof(as));
@@ -202,6 +202,12 @@ static int gp2x_start_sound(int rate, int bits, int stereo)
 	s_oldbits = bits; 
 	s_oldstereo = stereo;
 
+	memset(sndbuffer, 0, sizeof(sndbuffer));
+	__atomic_store_n(&snd_wr_seq, 0, __ATOMIC_RELEASE);
+	__atomic_store_n(&snd_rd_seq, 0, __ATOMIC_RELEASE);
+	__atomic_store_n(&snd_waiting, 0, __ATOMIC_RELEASE);
+	sndbufpt = render_sndbuff = sndbuffer[0];
+
 	SDL_PauseAudio (0);
 
 	return 0;
@@ -217,48 +223,57 @@ void gp2x_stop_sound(void)
 	{
 		printf("stopping sound thread..\n");
 		sound_thread_exit = 1;
-		uae_sem_post(&sound_sem);
-		//usleep(100*1000);
+		if (callback_sem)
+			uae_sem_post(&callback_sem);
 	}
 	SDL_PauseAudio (1);
 }
 
 void finish_sound_buffer (void)
 {
-	static int wrcnt = 2; // Start from the middle of the buffer
-#ifdef DEBUG_SOUND
-	dbg("sound.c : finish_sound_buffer");
-#endif
-
-	//printf("finish %i\n", wrcnt);
-#if 0
-	if(mainMenu_soundStereo)
-	write(sounddev, sndbuffer[0], SNDBUFFER_LEN*2);
-	else
-	write(sounddev, sndbuffer[0], SNDBUFFER_LEN);  
-	sndbufpt = render_sndbuff = sndbuffer[0];
-#else
-
 #if defined(__PSP2__) || defined(__SWITCH__)
 	extern int vita_fast_forward;
 	if (vita_fast_forward) {
-		wrcnt++;
-		sndbufpt = render_sndbuff = sndbuffer[wrcnt%SOUND_BUFFERS_COUNT];
+		unsigned int wr = snd_wr_seq;
+		unsigned int rd = __atomic_load_n(&snd_rd_seq, __ATOMIC_ACQUIRE);
+		if ((int)(wr - rd) < 2) {
+			wr++;
+			__atomic_store_n(&snd_wr_seq, wr, __ATOMIC_RELEASE);
+			sndbufpt = render_sndbuff = sndbuffer[wr & SOUND_BUFFERS_MASK];
+		} else {
+			sndbufpt = render_sndbuff = sndbuffer[(wr + 1) & SOUND_BUFFERS_MASK];
+		}
 		return;
 	}
 #endif
-#ifdef SOUND_USE_SEMAPHORES
-	uae_sem_post(&sound_sem);
-	uae_sem_wait(&callback_sem);
-#endif
-	wrcnt++;
-	sndbufpt = render_sndbuff = sndbuffer[wrcnt%SOUND_BUFFERS_COUNT];
-	//__android_log_print(ANDROID_LOG_INFO, "UAE4ALL2","Sound buffer write cnt %d buf %d\n", wrcnt, wrcnt%SOUND_BUFFERS_COUNT);
-#endif
+	unsigned int wr = snd_wr_seq;
+	unsigned int rd = __atomic_load_n(&snd_rd_seq, __ATOMIC_ACQUIRE);
+	if ((int)(wr - rd) < (SOUND_BUFFERS_COUNT - 2)) {
+		wr++;
+		__atomic_store_n(&snd_wr_seq, wr, __ATOMIC_RELEASE);
+		sndbufpt = render_sndbuff = sndbuffer[wr & SOUND_BUFFERS_MASK];
+	} else {
+		sndbufpt = render_sndbuff = sndbuffer[(wr + 1) & SOUND_BUFFERS_MASK];
+	}
 
-#ifdef DEBUG_SOUND
-	dbg(" sound.c : ! finish_sound_buffer");
-#endif
+	while (!sound_thread_exit) {
+		rd = __atomic_load_n(&snd_rd_seq, __ATOMIC_ACQUIRE);
+		if ((int)(wr - rd) < SOUND_TARGET_QUEUED)
+			break;
+		__atomic_store_n(&snd_waiting, 1, __ATOMIC_RELEASE);
+		rd = __atomic_load_n(&snd_rd_seq, __ATOMIC_ACQUIRE);
+		if ((int)(wr - rd) < SOUND_TARGET_QUEUED) {
+			__atomic_store_n(&snd_waiting, 0, __ATOMIC_RELEASE);
+			break;
+		}
+		if (callback_sem) {
+			if (SDL_SemWaitTimeout(callback_sem, 25) != 0)
+				break;
+		} else {
+			break;
+		}
+	}
+	__atomic_store_n(&snd_waiting, 0, __ATOMIC_RELEASE);
 }
 
 

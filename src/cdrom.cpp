@@ -3,6 +3,7 @@
 #include <string.h>
 #include <strings.h>
 #include <ctype.h>
+#include <pthread.h>
 
 #ifdef __PSP2__
 #include <psp2/io/dirent.h>
@@ -32,6 +33,7 @@ struct cdrom_track_entry {
     int sector_size;
     int file_index;
     int data_offset;
+    int wav_data_offset;
     int index0_valid;
     int index1_valid;
     int index0_frames;
@@ -63,11 +65,29 @@ static int cd_audio_paused = 0;
 static uae_u32 cd_audio_start_lba = 0;
 static uae_u32 cd_audio_end_lba = 0;
 static uae_u64 cd_audio_phase = 0;
-static int cd_audio_sector_lba = -1;
-static uae_u8 cd_audio_sector[2352];
-static FILE *cd_audio_file = NULL;
-static int cd_audio_file_index = -1;
 static uae_u32 cd_last_lba = 0;
+
+#define CDROM_AUDIO_RING_SECTORS 128
+#define CDROM_AUDIO_READ_BATCH 16
+static pthread_mutex_t cd_state_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t cd_chd_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t cd_prefetch_cond = PTHREAD_COND_INITIALIZER;
+static pthread_cond_t cd_prefetch_done_cond = PTHREAD_COND_INITIALIZER;
+static int cd_prefetch_started = 0;
+static int cd_prefetch_active = 0;
+static int cd_audio_closing = 0;
+static int cd_prefetch_error = 0;
+static uae_u32 cd_audio_seq = 1;
+static uae_u32 cd_disc_gen = 1;
+static uae_u32 cd_read_cursor_lba = 0;
+static uae_u32 cd_play_cursor_lba = 0;
+static uae_u8 cd_ring_data[CDROM_AUDIO_RING_SECTORS][2352];
+static uae_u32 cd_ring_lba[CDROM_AUDIO_RING_SECTORS];
+static uae_u32 cd_ring_seq[CDROM_AUDIO_RING_SECTORS];
+static FILE *cd_prefetch_file = NULL;
+static int cd_prefetch_file_index = -1;
+static uae_u32 cd_prefetch_disc_gen = 0;
+static uae_u8 cd_prefetch_buf[CDROM_AUDIO_READ_BATCH * 2352];
 #define CDROM_MAX_DISCS 32
 static char cd_disc_paths[CDROM_MAX_DISCS][512];
 static int cd_disc_count = 0;
@@ -84,6 +104,33 @@ static int has_extension(const char *path, const char *extension)
         extension++;
     }
     return *dot == '\0' && *extension == '\0';
+}
+
+static int detect_wav_data_offset(FILE *file, long file_size, long *data_size_out)
+{
+    uae_u8 hdr[12];
+    if (!file || file_size < 44) return 44;
+    if (fseek(file, 0, SEEK_SET) != 0 || fread(hdr, 1, 12, file) != 12) return 44;
+    if (memcmp(hdr, "RIFF", 4) != 0 || memcmp(hdr + 8, "WAVE", 4) != 0) return 44;
+    long pos = 12;
+    for (int chunk = 0; chunk < 16 && pos + 8 <= file_size; chunk++) {
+        uae_u8 ch[8];
+        if (fseek(file, pos, SEEK_SET) != 0 || fread(ch, 1, 8, file) != 8) break;
+        uae_u32 sz = (uae_u32)ch[4] | ((uae_u32)ch[5] << 8) | ((uae_u32)ch[6] << 16) | ((uae_u32)ch[7] << 24);
+        long payload = pos + 8;
+        if (memcmp(ch, "data", 4) == 0) {
+            if (data_size_out) {
+                long avail = file_size - payload;
+                if (avail < 0) avail = 0;
+                *data_size_out = ((long)sz < avail && sz > 0) ? (long)sz : avail;
+            }
+            return (int)payload;
+        }
+        long step = 8 + (long)sz + (sz & 1);
+        if (step <= 8 || pos > file_size - step) break;
+        pos += step;
+    }
+    return 44;
 }
 
 static void get_directory(const char *path, char *directory, size_t directory_size)
@@ -330,7 +377,31 @@ static int open_cue(const char *cue_path)
         track->index1_lba = track->start_lba;
         if (track->pregap_frames > 0)
             track->index1_lba += (uae_u32)track->pregap_frames;
-        if (i + 1 < cd_track_count && cd_tracks[i + 1].file_index == track->file_index) {
+        if (track->audio && has_extension(cd_files[track->file_index].path, ".wav")) {
+            FILE *wf = fopen(cd_files[track->file_index].path, "rb");
+            long size = 0;
+            long data_size = 0;
+            int wav_off = 44;
+            if (wf) {
+                fseek(wf, 0, SEEK_END);
+                size = ftell(wf);
+                wav_off = detect_wav_data_offset(wf, size, &data_size);
+                fclose(wf);
+            }
+            track->wav_data_offset = wav_off;
+            if (i + 1 < cd_track_count && cd_tracks[i + 1].file_index == track->file_index) {
+                int next_frames = cd_tracks[i + 1].index1_valid ? cd_tracks[i + 1].index1_frames : cd_tracks[i + 1].index0_frames;
+                int length = next_frames - frames;
+                if (length < 0) length = 0;
+                track->end_lba = track->index1_lba + (uae_u32)length;
+            } else {
+                long usable = data_size > 0 ? data_size : (size > wav_off ? size - wav_off : 0);
+                if (usable < track->file_offset)
+                    track->end_lba = track->index1_lba;
+                else
+                    track->end_lba = track->index1_lba + (uae_u32)((usable - track->file_offset) / track->sector_size);
+            }
+        } else if (i + 1 < cd_track_count && cd_tracks[i + 1].file_index == track->file_index) {
             int next_frames = cd_tracks[i + 1].index1_valid ? cd_tracks[i + 1].index1_frames : cd_tracks[i + 1].index0_frames;
             int length = next_frames - frames;
             if (length < 0) length = 0;
@@ -342,10 +413,6 @@ static int open_cue(const char *cue_path)
                 fseek(data, 0, SEEK_END);
                 size = ftell(data);
                 fclose(data);
-            }
-            if (track->audio && has_extension(cd_files[track->file_index].path, ".wav")) {
-                if (size > 44) size -= 44;
-                else size = 0;
             }
             if (size < track->file_offset)
                 track->end_lba = track->index1_lba;
@@ -547,7 +614,194 @@ static uae_u8 to_bcd(int value)
     return (uae_u8)(((value / 10) << 4) | (value % 10));
 }
 
-static int read_track_raw(struct cdrom_track_entry *track, uae_u32 lba, uae_u8 *buffer)
+static void cdrom_audio_stop_state_locked(void)
+{
+    __atomic_store_n(&cd_audio_playing, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&cd_audio_paused, 0, __ATOMIC_RELEASE);
+    cd_audio_phase = 0;
+    cd_prefetch_error = 0;
+    uae_u32 next_seq = cd_audio_seq + 1;
+    if (next_seq == 0) next_seq = 1;
+    __atomic_store_n(&cd_audio_seq, next_seq, __ATOMIC_RELEASE);
+}
+
+static int read_chd_sector_locked(const struct cdrom_track_entry *track, uae_u32 lba, uae_u8 *buffer)
+{
+    if (!cd_chd) return 0;
+    uint32_t chd_frame_no = (uint32_t)track->file_offset + (lba - track->index1_lba);
+    uint32_t hunk_no = chd_frame_no / chd_frames_per_hunk;
+    uint32_t frame_in_hunk = chd_frame_no % chd_frames_per_hunk;
+    if (chd_cached_hunk != (int)hunk_no) {
+        if (chd_read(cd_chd, hunk_no, chd_hunk_buffer) != CHDERR_NONE) {
+            chd_cached_hunk = -1;
+            return 0;
+        }
+        chd_cached_hunk = (int)hunk_no;
+    }
+    const uint8_t *frame_ptr = chd_hunk_buffer + frame_in_hunk * chd_unit_bytes;
+
+    if (track->audio) {
+        int j;
+        for (j = 0; j < 2352; j += 2) {
+            buffer[j]     = frame_ptr[j + 1];
+            buffer[j + 1] = frame_ptr[j];
+        }
+    } else if (track->sector_size == 2352) {
+        memcpy(buffer, frame_ptr, 2352);
+    } else {
+        static const uae_u8 sync_hdr[12] = { 0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00 };
+        uae_u32 msf = lba + 150;
+        memcpy(buffer, sync_hdr, 12);
+        buffer[12] = to_bcd((int)(msf / (60 * 75)));
+        buffer[13] = to_bcd((int)((msf / 75) % 60));
+        buffer[14] = to_bcd((int)(msf % 75));
+        buffer[15] = 1;
+        memcpy(buffer + 16, frame_ptr, 2048);
+        memset(buffer + 16 + 2048, 0, 2352 - (16 + 2048));
+    }
+    return 1;
+}
+
+static int read_audio_batch_unlocked(const struct cdrom_track_entry *track, const char *file_path, uae_u32 disc_gen,
+                                     int is_chd, uae_u32 start_lba, int count, uae_u8 *out_buf)
+{
+    if (!track || count <= 0 || !out_buf) return 0;
+    if (start_lba < track->index1_lba) {
+        memset(out_buf, 0, (size_t)count * 2352);
+        return count;
+    }
+    if (is_chd) {
+        int got = 0;
+        pthread_mutex_lock(&cd_chd_mutex);
+        for (int i = 0; i < count; i++) {
+            if (cd_audio_closing || !read_chd_sector_locked(track, start_lba + (uae_u32)i, out_buf + (size_t)i * 2352))
+                break;
+            got++;
+        }
+        pthread_mutex_unlock(&cd_chd_mutex);
+        return got;
+    }
+    if (!cd_prefetch_file || cd_prefetch_file_index != track->file_index || cd_prefetch_disc_gen != disc_gen) {
+        if (cd_prefetch_file) {
+            fclose(cd_prefetch_file);
+            cd_prefetch_file = NULL;
+        }
+        cd_prefetch_file = fopen(file_path, "rb");
+        cd_prefetch_file_index = track->file_index;
+        cd_prefetch_disc_gen = disc_gen;
+    }
+    if (!cd_prefetch_file) return 0;
+    long wav_offset = track->wav_data_offset;
+    if (track->sector_size == 2352) {
+        long offset = track->file_offset + wav_offset + (long)(start_lba - track->index1_lba) * 2352;
+        if (fseek(cd_prefetch_file, offset, SEEK_SET) != 0) return 0;
+        size_t read_bytes = fread(out_buf, 1, (size_t)count * 2352, cd_prefetch_file);
+        return (int)(read_bytes / 2352);
+    }
+    int got = 0;
+    for (int i = 0; i < count; i++) {
+        long offset = track->file_offset + wav_offset + (long)((start_lba + (uae_u32)i) - track->index1_lba) * track->sector_size;
+        if (fseek(cd_prefetch_file, offset, SEEK_SET) != 0) break;
+        if (fread(out_buf + (size_t)i * 2352, 1, 2352, cd_prefetch_file) != 2352) break;
+        got++;
+    }
+    return got;
+}
+
+static void *cd_prefetch_thread_proc(void *arg)
+{
+    (void)arg;
+    pthread_mutex_lock(&cd_state_mutex);
+    for (;;) {
+        while (cd_audio_closing ||
+               !__atomic_load_n(&cd_audio_playing, __ATOMIC_RELAXED) ||
+               __atomic_load_n(&cd_audio_paused, __ATOMIC_RELAXED) ||
+               cd_prefetch_error ||
+               cd_read_cursor_lba >= cd_audio_end_lba ||
+               (cd_read_cursor_lba - cd_play_cursor_lba) >= (CDROM_AUDIO_RING_SECTORS - CDROM_AUDIO_READ_BATCH)) {
+            if (cd_audio_closing) {
+                if (cd_prefetch_file) {
+                    fclose(cd_prefetch_file);
+                    cd_prefetch_file = NULL;
+                    cd_prefetch_file_index = -1;
+                }
+                pthread_cond_broadcast(&cd_prefetch_done_cond);
+            }
+            pthread_cond_wait(&cd_prefetch_cond, &cd_state_mutex);
+        }
+
+        uae_u32 batch_seq = __atomic_load_n(&cd_audio_seq, __ATOMIC_RELAXED);
+        uae_u32 batch_lba = cd_read_cursor_lba;
+        uae_u32 disc_gen = cd_disc_gen;
+        uae_u32 end_lba = cd_audio_end_lba;
+        uae_u32 buffered = (batch_lba >= cd_play_cursor_lba) ? (batch_lba - cd_play_cursor_lba) : 0;
+        uae_u32 room = (buffered < (CDROM_AUDIO_RING_SECTORS - 8)) ? ((CDROM_AUDIO_RING_SECTORS - 8) - buffered) : 0;
+        struct cdrom_track_entry *track = find_track(batch_lba);
+        if (!track || !track->audio || batch_lba >= track->end_lba || batch_lba >= end_lba || room == 0) {
+            cd_prefetch_error = 1;
+            continue;
+        }
+        struct cdrom_track_entry track_copy = *track;
+        char file_path_copy[512];
+        int is_chd = (cd_chd != NULL);
+        if (!is_chd) {
+            strncpy(file_path_copy, cd_files[track_copy.file_index].path, sizeof(file_path_copy) - 1);
+            file_path_copy[sizeof(file_path_copy) - 1] = '\0';
+        } else {
+            file_path_copy[0] = '\0';
+        }
+        uae_u32 max_end = (end_lba < track_copy.end_lba) ? end_lba : track_copy.end_lba;
+        uae_u32 count = max_end - batch_lba;
+        if (count > CDROM_AUDIO_READ_BATCH) count = CDROM_AUDIO_READ_BATCH;
+        if (count > room) count = room;
+        if (batch_lba < track_copy.index1_lba) {
+            uae_u32 gap = track_copy.index1_lba - batch_lba;
+            if (count > gap) count = gap;
+        }
+        cd_prefetch_active = 1;
+        pthread_mutex_unlock(&cd_state_mutex);
+
+        int got = read_audio_batch_unlocked(&track_copy, file_path_copy, disc_gen, is_chd, batch_lba, (int)count, cd_prefetch_buf);
+
+        pthread_mutex_lock(&cd_state_mutex);
+        if (!cd_audio_closing && __atomic_load_n(&cd_audio_seq, __ATOMIC_RELAXED) == batch_seq) {
+            if (got > 0) {
+                for (int k = 0; k < got; k++) {
+                    uae_u32 lba = batch_lba + (uae_u32)k;
+                    uae_u32 slot = lba & (CDROM_AUDIO_RING_SECTORS - 1);
+                    memcpy(cd_ring_data[slot], cd_prefetch_buf + (size_t)k * 2352, 2352);
+                    cd_ring_lba[slot] = lba;
+                    cd_ring_seq[slot] = batch_seq;
+                }
+                cd_read_cursor_lba = batch_lba + (uae_u32)got;
+            } else {
+                cd_prefetch_error = 1;
+            }
+        }
+        cd_prefetch_active = 0;
+        if (cd_audio_closing) {
+            if (cd_prefetch_file) {
+                fclose(cd_prefetch_file);
+                cd_prefetch_file = NULL;
+                cd_prefetch_file_index = -1;
+            }
+            pthread_cond_broadcast(&cd_prefetch_done_cond);
+        }
+    }
+    return NULL;
+}
+
+static void ensure_cd_prefetch_thread_locked(void)
+{
+    if (cd_prefetch_started) return;
+    pthread_t tid;
+    if (pthread_create(&tid, NULL, cd_prefetch_thread_proc, NULL) == 0) {
+        pthread_detach(tid);
+        cd_prefetch_started = 1;
+    }
+}
+
+static int read_track_raw_cpu(struct cdrom_track_entry *track, uae_u32 lba, uae_u8 *buffer)
 {
     FILE *file;
     long offset;
@@ -562,52 +816,23 @@ static int read_track_raw(struct cdrom_track_entry *track, uae_u32 lba, uae_u8 *
     }
 
     if (cd_chd) {
-        uint32_t chd_frame_no = (uint32_t)track->file_offset + (lba - track->index1_lba);
-        uint32_t hunk_no = chd_frame_no / chd_frames_per_hunk;
-        uint32_t frame_in_hunk = chd_frame_no % chd_frames_per_hunk;
-        if (chd_cached_hunk != (int)hunk_no) {
-            if (chd_read(cd_chd, hunk_no, chd_hunk_buffer) != CHDERR_NONE) {
-                chd_cached_hunk = -1;
-                return 0;
-            }
-            chd_cached_hunk = (int)hunk_no;
-        }
-        const uint8_t *frame_ptr = chd_hunk_buffer + frame_in_hunk * chd_unit_bytes;
-
-        if (track->audio) {
-            int j;
-            for (j = 0; j < 2352; j += 2) {
-                buffer[j]     = frame_ptr[j + 1];
-                buffer[j + 1] = frame_ptr[j];
-            }
-        } else if (track->sector_size == 2352) {
-            memcpy(buffer, frame_ptr, 2352);
-        } else {
-            static const uae_u8 sync_hdr[12] = { 0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00 };
-            uae_u32 msf = lba + 150;
-            memcpy(buffer, sync_hdr, 12);
-            buffer[12] = to_bcd((int)(msf / (60 * 75)));
-            buffer[13] = to_bcd((int)((msf / 75) % 60));
-            buffer[14] = to_bcd((int)(msf % 75));
-            buffer[15] = 1;
-            memcpy(buffer + 16, frame_ptr, 2048);
-            memset(buffer + 16 + 2048, 0, 2352 - (16 + 2048));
-        }
-        return 1;
+        int ok;
+        pthread_mutex_lock(&cd_chd_mutex);
+        ok = read_chd_sector_locked(track, lba, buffer);
+        pthread_mutex_unlock(&cd_chd_mutex);
+        return ok;
     }
 
     if (track->audio) {
-        if (!cd_audio_file || cd_audio_file_index != track->file_index) {
-            if (cd_audio_file) fclose(cd_audio_file);
-            cd_audio_file = fopen(cd_files[track->file_index].path, "rb");
-            cd_audio_file_index = track->file_index;
-        }
-        file = cd_audio_file;
+        file = fopen(cd_files[track->file_index].path, "rb");
         if (!file) return 0;
-        long wav_offset = has_extension(cd_files[track->file_index].path, ".wav") ? 44 : 0;
-        offset = track->file_offset + wav_offset + (long)(lba - track->index1_lba) * track->sector_size;
-        if (fseek(file, offset, SEEK_SET) != 0) return 0;
+        offset = track->file_offset + (long)track->wav_data_offset + (long)(lba - track->index1_lba) * track->sector_size;
+        if (fseek(file, offset, SEEK_SET) != 0) {
+            fclose(file);
+            return 0;
+        }
         read_bytes = fread(buffer, 1, 2352, file);
+        fclose(file);
         return read_bytes == 2352;
     }
 
@@ -647,6 +872,21 @@ static void clear_disc_list(void)
 
 static void close_image_data(void)
 {
+    pthread_mutex_lock(&cd_state_mutex);
+    cd_audio_closing = 1;
+    cdrom_audio_stop_state_locked();
+    cd_disc_gen++;
+    pthread_cond_broadcast(&cd_prefetch_cond);
+    while (cd_prefetch_active) {
+        pthread_cond_wait(&cd_prefetch_done_cond, &cd_state_mutex);
+    }
+    if (cd_prefetch_file) {
+        fclose(cd_prefetch_file);
+        cd_prefetch_file = NULL;
+        cd_prefetch_file_index = -1;
+    }
+
+    pthread_mutex_lock(&cd_chd_mutex);
     if (cd_chd) {
         chd_close(cd_chd);
         cd_chd = NULL;
@@ -658,21 +898,18 @@ static void close_image_data(void)
     chd_cached_hunk = -1;
     chd_frames_per_hunk = 0;
     chd_unit_bytes = 0;
+    pthread_mutex_unlock(&cd_chd_mutex);
 
     if (cd_file) {
         fclose(cd_file);
         cd_file = NULL;
     }
-    if (cd_audio_file) {
-        fclose(cd_audio_file);
-        cd_audio_file = NULL;
-        cd_audio_file_index = -1;
-    }
     cd_file_count = 0;
     cd_track_count = 0;
     cd_total_sectors = 0;
     cd_last_lba = 0;
-    cdrom_audio_stop();
+    cd_audio_closing = 0;
+    pthread_mutex_unlock(&cd_state_mutex);
 }
 
 static int open_image_file(const char *path)
@@ -813,8 +1050,9 @@ void cdrom_close_image(void)
 
 int cdrom_read_raw_sector(uae_u32 lba, uae_u8 *buffer)
 {
-    cd_last_lba = lba;
-    return read_track_raw(find_track(lba), lba, buffer);
+    if (!__atomic_load_n(&cd_audio_playing, __ATOMIC_RELAXED))
+        cd_last_lba = lba;
+    return read_track_raw_cpu(find_track(lba), lba, buffer);
 }
 
 int cdrom_read_sector(uae_u32 lba, uae_u8 *buffer)
@@ -823,16 +1061,23 @@ int cdrom_read_sector(uae_u32 lba, uae_u8 *buffer)
     if (!track || track->audio) return 0;
     if (!buffer) return 0;
     if (lba < track->index1_lba || lba >= track->end_lba) return 0;
-    cd_last_lba = lba;
     gui_data.cdled = HDLED_READ;
 
     if (cd_chd) {
+        pthread_mutex_lock(&cd_chd_mutex);
+        if (!__atomic_load_n(&cd_audio_playing, __ATOMIC_RELAXED))
+            cd_last_lba = lba;
+        if (!cd_chd) {
+            pthread_mutex_unlock(&cd_chd_mutex);
+            return 0;
+        }
         uint32_t chd_frame_no = (uint32_t)track->file_offset + (lba - track->index1_lba);
         uint32_t hunk_no = chd_frame_no / chd_frames_per_hunk;
         uint32_t frame_in_hunk = chd_frame_no % chd_frames_per_hunk;
         if (chd_cached_hunk != (int)hunk_no) {
             if (chd_read(cd_chd, hunk_no, chd_hunk_buffer) != CHDERR_NONE) {
                 chd_cached_hunk = -1;
+                pthread_mutex_unlock(&cd_chd_mutex);
                 return 0;
             }
             chd_cached_hunk = (int)hunk_no;
@@ -843,8 +1088,11 @@ int cdrom_read_sector(uae_u32 lba, uae_u8 *buffer)
         } else {
             memcpy(buffer, frame_ptr + track->data_offset, 2048);
         }
+        pthread_mutex_unlock(&cd_chd_mutex);
         return 1;
     }
+    if (!__atomic_load_n(&cd_audio_playing, __ATOMIC_RELAXED))
+        cd_last_lba = lba;
     if (track->sector_size == 2048) {
         FILE *file = (track->file_index == 0 && cd_file != NULL) ? cd_file : fopen(cd_files[track->file_index].path, "rb");
         long offset = track->file_offset + (long)(lba - track->index1_lba) * 2048;
@@ -859,7 +1107,7 @@ int cdrom_read_sector(uae_u32 lba, uae_u8 *buffer)
         return bytes == 2048;
     }
     uae_u8 raw_buf[2352];
-    if (!read_track_raw(track, lba, raw_buf)) return 0;
+    if (!cdrom_read_raw_sector(lba, raw_buf)) return 0;
     memcpy(buffer, raw_buf + track->data_offset, 2048);
     return 1;
 }
@@ -929,6 +1177,7 @@ int cdrom_is_audio_lba(uae_u32 lba)
 
 void cdrom_audio_start(uae_u32 start_lba, uae_u32 end_lba)
 {
+    pthread_mutex_lock(&cd_state_mutex);
     struct cdrom_track_entry *track = find_track(start_lba);
     if (track && !track->audio) {
         for (int i = 0; i < cd_track_count; i++) {
@@ -940,103 +1189,189 @@ void cdrom_audio_start(uae_u32 start_lba, uae_u32 end_lba)
         }
     }
     if (!track || !track->audio) {
-        cdrom_audio_stop();
+        cdrom_audio_stop_state_locked();
+        pthread_mutex_unlock(&cd_state_mutex);
         return;
     }
-    if (end_lba <= start_lba || end_lba > track->end_lba)
+    if (end_lba <= start_lba)
         end_lba = track->end_lba;
+    else if (end_lba > cd_total_sectors)
+        end_lba = cd_total_sectors;
     cd_audio_start_lba = start_lba;
     cd_audio_end_lba = end_lba;
     cd_audio_phase = 0;
-    cd_audio_sector_lba = -1;
-    cd_audio_paused = 0;
-    cd_audio_playing = 1;
+    cd_play_cursor_lba = start_lba;
+    cd_read_cursor_lba = start_lba;
+    cd_prefetch_error = 0;
+    uae_u32 next_seq = cd_audio_seq + 1;
+    if (next_seq == 0) next_seq = 1;
+    __atomic_store_n(&cd_audio_seq, next_seq, __ATOMIC_RELEASE);
+    __atomic_store_n(&cd_audio_paused, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&cd_audio_playing, 1, __ATOMIC_RELEASE);
     cd_last_lba = start_lba;
+    ensure_cd_prefetch_thread_locked();
+    pthread_cond_signal(&cd_prefetch_cond);
+    pthread_mutex_unlock(&cd_state_mutex);
 }
 
 void cdrom_audio_pause(int paused)
 {
-    if (cd_audio_playing) cd_audio_paused = paused != 0;
+    pthread_mutex_lock(&cd_state_mutex);
+    if (__atomic_load_n(&cd_audio_playing, __ATOMIC_RELAXED)) {
+        __atomic_store_n(&cd_audio_paused, paused != 0, __ATOMIC_RELEASE);
+        if (!paused)
+            pthread_cond_signal(&cd_prefetch_cond);
+    }
+    pthread_mutex_unlock(&cd_state_mutex);
 }
 
 void cdrom_audio_stop(void)
 {
-    cd_audio_playing = 0;
-    cd_audio_paused = 0;
-    cd_audio_phase = 0;
-    cd_audio_sector_lba = -1;
-    if (cd_audio_file) {
-        fclose(cd_audio_file);
-        cd_audio_file = NULL;
-        cd_audio_file_index = -1;
-    }
+    pthread_mutex_lock(&cd_state_mutex);
+    cdrom_audio_stop_state_locked();
+    pthread_mutex_unlock(&cd_state_mutex);
 }
 
 int cdrom_audio_is_playing(void)
 {
-    return cd_audio_playing && !cd_audio_paused;
+    return __atomic_load_n(&cd_audio_playing, __ATOMIC_ACQUIRE) &&
+           !__atomic_load_n(&cd_audio_paused, __ATOMIC_ACQUIRE);
+}
+
+int cdrom_audio_is_paused(void)
+{
+    return __atomic_load_n(&cd_audio_playing, __ATOMIC_ACQUIRE) &&
+           __atomic_load_n(&cd_audio_paused, __ATOMIC_ACQUIRE);
 }
 
 uae_u32 cdrom_get_current_lba(void)
 {
-    if (cd_audio_playing) {
+    pthread_mutex_lock(&cd_state_mutex);
+    if (__atomic_load_n(&cd_audio_playing, __ATOMIC_RELAXED)) {
         uae_u32 source_frame = (uae_u32)(cd_audio_phase >> CDROM_AUDIO_PHASE_SHIFT);
         uae_u32 lba = cd_audio_start_lba + source_frame / CDROM_AUDIO_FRAMES_PER_SECTOR;
         if (lba > cd_audio_end_lba) lba = cd_audio_end_lba;
         cd_last_lba = lba;
+        pthread_mutex_unlock(&cd_state_mutex);
         return lba;
     }
-    return cd_last_lba;
+    uae_u32 last = cd_last_lba;
+    pthread_mutex_unlock(&cd_state_mutex);
+    return last;
+}
+
+void cdrom_audio_get_state64(uae_u32 *start_lba, uae_u32 *end_lba, uae_u64 *phase, int *playing, int *paused)
+{
+    pthread_mutex_lock(&cd_state_mutex);
+    if (start_lba) *start_lba = cd_audio_start_lba;
+    if (end_lba) *end_lba = cd_audio_end_lba;
+    if (phase) *phase = cd_audio_phase;
+    if (playing) *playing = __atomic_load_n(&cd_audio_playing, __ATOMIC_RELAXED);
+    if (paused) *paused = __atomic_load_n(&cd_audio_paused, __ATOMIC_RELAXED);
+    pthread_mutex_unlock(&cd_state_mutex);
+}
+
+void cdrom_audio_set_state64(uae_u32 start_lba, uae_u32 end_lba, uae_u64 phase, int playing, int paused)
+{
+    pthread_mutex_lock(&cd_state_mutex);
+    cd_audio_start_lba = start_lba;
+    cd_audio_end_lba = end_lba;
+    cd_audio_phase = phase;
+    uae_u64 source_frame = cd_audio_phase >> CDROM_AUDIO_PHASE_SHIFT;
+    uae_u64 cur_lba64 = (uae_u64)start_lba + (source_frame / CDROM_AUDIO_FRAMES_PER_SECTOR);
+    uae_u32 cur_lba = (cur_lba64 > (uae_u64)end_lba) ? end_lba : (uae_u32)cur_lba64;
+    cd_play_cursor_lba = cur_lba;
+    cd_read_cursor_lba = cur_lba;
+    cd_last_lba = cur_lba;
+    cd_prefetch_error = 0;
+    uae_u32 next_seq = cd_audio_seq + 1;
+    if (next_seq == 0) next_seq = 1;
+    __atomic_store_n(&cd_audio_seq, next_seq, __ATOMIC_RELEASE);
+    int active = (playing != 0 && cdrom_is_inserted && cur_lba < end_lba);
+    __atomic_store_n(&cd_audio_paused, paused != 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&cd_audio_playing, active, __ATOMIC_RELEASE);
+    if (active) {
+        ensure_cd_prefetch_thread_locked();
+        pthread_cond_signal(&cd_prefetch_cond);
+    }
+    pthread_mutex_unlock(&cd_state_mutex);
 }
 
 void cdrom_audio_get_state(uae_u32 *start_lba, uae_u32 *end_lba, uae_u32 *phase, int *playing, int *paused)
 {
-    if (start_lba) *start_lba = cd_audio_start_lba;
-    if (end_lba) *end_lba = cd_audio_end_lba;
-    if (phase) *phase = (uae_u32)cd_audio_phase;
-    if (playing) *playing = cd_audio_playing;
-    if (paused) *paused = cd_audio_paused;
+    uae_u64 phase64 = 0;
+    cdrom_audio_get_state64(start_lba, end_lba, &phase64, playing, paused);
+    if (phase) *phase = (uae_u32)phase64;
 }
 
 void cdrom_audio_set_state(uae_u32 start_lba, uae_u32 end_lba, uae_u32 phase, int playing, int paused)
 {
-    cd_audio_start_lba = start_lba;
-    cd_audio_end_lba = end_lba;
-    cd_audio_phase = (uae_u64)phase;
-    cd_audio_sector_lba = -1;
-    cd_audio_paused = paused != 0;
-    cd_audio_playing = playing != 0 && cdrom_is_inserted;
+    cdrom_audio_set_state64(start_lba, end_lba, (uae_u64)phase, playing, paused);
 }
 
 void cdrom_mix_audio(uae_s16 *samples, int frames, int channels, int output_rate)
 {
-    uae_u32 increment;
-    int i;
-    if (!samples || frames <= 0 || channels <= 0 || output_rate <= 0 || !cd_audio_playing || cd_audio_paused)
+    if (!samples || frames <= 0 || channels <= 0 || output_rate <= 0)
         return;
-    increment = (uae_u32)(((uae_u64)44100 * CDROM_AUDIO_PHASE_ONE) / (uae_u32)output_rate);
+    if (!__atomic_load_n(&cd_audio_playing, __ATOMIC_ACQUIRE) ||
+        __atomic_load_n(&cd_audio_paused, __ATOMIC_ACQUIRE))
+        return;
+
+    pthread_mutex_lock(&cd_state_mutex);
+    if (cd_audio_closing ||
+        !__atomic_load_n(&cd_audio_playing, __ATOMIC_RELAXED) ||
+        __atomic_load_n(&cd_audio_paused, __ATOMIC_RELAXED)) {
+        pthread_mutex_unlock(&cd_state_mutex);
+        return;
+    }
+
+    uae_u32 seq = cd_audio_seq;
+    uae_u32 increment = (uae_u32)(((uae_u64)44100 * CDROM_AUDIO_PHASE_ONE) / (uae_u32)output_rate);
     if (increment == 0) increment = 1;
-    for (i = 0; i < frames && cd_audio_playing; i++) {
+
+    int i;
+    for (i = 0; i < frames; i++) {
         uae_u32 source_frame = (uae_u32)(cd_audio_phase >> CDROM_AUDIO_PHASE_SHIFT);
         uae_u32 lba = cd_audio_start_lba + source_frame / CDROM_AUDIO_FRAMES_PER_SECTOR;
         int frame = (int)(source_frame % CDROM_AUDIO_FRAMES_PER_SECTOR);
-        int left;
-        int right;
-        int offset;
+        int frac = (int)((cd_audio_phase >> 8) & 0xff);
         if (lba >= cd_audio_end_lba) {
-            cd_audio_playing = 0;
+            __atomic_store_n(&cd_audio_playing, 0, __ATOMIC_RELEASE);
             break;
         }
-        if (cd_audio_sector_lba != (int)lba) {
-            if (!cdrom_read_raw_sector(lba, cd_audio_sector)) {
-                cd_audio_playing = 0;
-                break;
+        uae_u32 slot = lba & (CDROM_AUDIO_RING_SECTORS - 1);
+        if (cd_ring_seq[slot] != seq || cd_ring_lba[slot] != lba) {
+            if (cd_prefetch_error && lba >= cd_read_cursor_lba) {
+                __atomic_store_n(&cd_audio_playing, 0, __ATOMIC_RELEASE);
             }
-            cd_audio_sector_lba = (int)lba;
+            break;
         }
-        offset = frame * 4;
-        left = (short)(cd_audio_sector[offset] | (cd_audio_sector[offset + 1] << 8));
-        right = (short)(cd_audio_sector[offset + 2] | (cd_audio_sector[offset + 3] << 8));
+
+        const uae_u8 *sec0 = cd_ring_data[slot];
+        int offset = frame * 4;
+        int l0 = (short)(sec0[offset] | (sec0[offset + 1] << 8));
+        int r0 = (short)(sec0[offset + 2] | (sec0[offset + 3] << 8));
+        int left = l0;
+        int right = r0;
+        if (frac != 0) {
+            int l1 = l0;
+            int r1 = r0;
+            if (frame + 1 < CDROM_AUDIO_FRAMES_PER_SECTOR) {
+                int off1 = offset + 4;
+                l1 = (short)(sec0[off1] | (sec0[off1 + 1] << 8));
+                r1 = (short)(sec0[off1 + 2] | (sec0[off1 + 3] << 8));
+            } else if (lba + 1 < cd_audio_end_lba) {
+                uae_u32 slot1 = (lba + 1) & (CDROM_AUDIO_RING_SECTORS - 1);
+                if (cd_ring_seq[slot1] == seq && cd_ring_lba[slot1] == lba + 1) {
+                    const uae_u8 *sec1 = cd_ring_data[slot1];
+                    l1 = (short)(sec1[0] | (sec1[1] << 8));
+                    r1 = (short)(sec1[2] | (sec1[3] << 8));
+                }
+            }
+            left = l0 + (((l1 - l0) * frac) >> 8);
+            right = r0 + (((r1 - r0) * frac) >> 8);
+        }
+
         if (channels == 1) {
             int value = ((left + right) / 2) / 2;
             int mixed = samples[i] + value;
@@ -1054,5 +1389,15 @@ void cdrom_mix_audio(uae_s16 *samples, int frames, int channels, int output_rate
             samples[i * channels + 1] = (uae_s16)mixed_right;
         }
         cd_audio_phase += increment;
+        cd_play_cursor_lba = lba;
+        cd_last_lba = lba;
     }
+
+    if (__atomic_load_n(&cd_audio_playing, __ATOMIC_RELAXED) &&
+        !cd_prefetch_error &&
+        cd_read_cursor_lba < cd_audio_end_lba &&
+        (cd_read_cursor_lba - cd_play_cursor_lba) < 96) {
+        pthread_cond_signal(&cd_prefetch_cond);
+    }
+    pthread_mutex_unlock(&cd_state_mutex);
 }

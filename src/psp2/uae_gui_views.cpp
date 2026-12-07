@@ -60,6 +60,7 @@ extern int mainMenu_fastMemory;
 extern int kickstart;
 extern int bReloadKickstart;
 extern int uae4all_init_rom(const char *romfile);
+extern void uae4all_rom_reinit(void);
 extern const char *kickstarts_rom_names[];
 extern const char *extended_rom_names[];
 extern char romfile[256];
@@ -596,6 +597,7 @@ int vita_set_kickstart(int index, int load_rom)
 
     if (load_rom)
         return vita_load_kickstart(romfile);
+    uae4all_rom_reinit();
     kickstart_warning = 0;
     return 1;
 }
@@ -744,7 +746,7 @@ void vita_view_floppy(VitaInputState *input, int *selected_item)
             if (res == 1) {
                 if (*selected_item == 0) {
                     copy_drive_path(uae4all_image_file0, new_file);
-                    if (!emulating && !vita_try_load_media_config(0))
+                    if (!emulating && !vita_try_load_media_config(0) && !vita_is_config_preserved())
                         vita_set_launch_media(0);
                 }
                 if (*selected_item == 1) copy_drive_path(uae4all_image_file1, new_file);
@@ -1445,12 +1447,15 @@ int vita_prepare_floppy_media(int fresh_start)
         mainMenu_drives = DEFAULT_DRIVES;
 
     vita_eject_all_hdf();
+    cdrom_close_image();
+    cdrom_audio_stop();
     uae4all_hard_dir[0] = '\0';
     mainMenu_whdload_game[0] = '\0';
     mainMenu_bootHD = 0;
     reset_hdConf();
 
-    vita_apply_media_preset(0);
+    if (!vita_is_config_preserved())
+        vita_apply_media_preset(0);
     return 1;
 }
 
@@ -1958,14 +1963,8 @@ void vita_view_presets(VitaInputState *input, int *selected_item)
             else if (vita_show_kickstart_missing_box("Amiga 1200 requires Kickstart 3.1 ROM.", "kick31.rom / kick40068.A1200", 3))
                 vita_show_message_box("Preset Applied", "Amiga 1200 configured with selected custom Kickstart ROM.", "OK (X)");
         } else if (*selected_item == 4) {
-            kickstart = 6;
-            mainMenu_CPU_model = 1;
+            ApplyCd32Profile();
             mainMenu_chipset = 2 | 0x100;
-            mainMenu_chipMemory = 2;
-            mainMenu_slowMemory = 0;
-            mainMenu_fastMemory = 0;
-            UpdateCPUModelSettings();
-            UpdateMemorySettings();
             UpdateChipsetSettings();
             int kickstart_loaded = vita_set_kickstart(kickstart, 0);
             bReloadKickstart = 1;
@@ -3780,6 +3779,7 @@ void vita_view_system(VitaInputState *input, int *selected_item)
             case 5:
                 if (vita_show_confirm_box("Reset Settings", "Restore default settings for all parameters?", "Yes", "No")) {
                     SetDefaultMenuSettings(1);
+                    vita_reset_config_preserved();
                     vita_library_autoscan_save();
                     int default_kickstart_loaded = vita_set_kickstart(kickstart, 1);
                     bReloadKickstart = 1;
@@ -3803,7 +3803,9 @@ void vita_view_system(VitaInputState *input, int *selected_item)
                 vita_library_autoscan_save();
                 break;
             case 8:
-                mainMenu_case = MAIN_MENU_CASE_RESET;
+                bReloadKickstart = 1;
+                if (emulating || vita_start_action_restart())
+                    mainMenu_case = MAIN_MENU_CASE_RESET;
                 break;
             case 9:
                 if (emulating) {
@@ -3821,7 +3823,7 @@ void vita_view_system(VitaInputState *input, int *selected_item)
                 }
                 break;
             case 11:
-                if (vita_show_confirm_box("About", "Open UAE4All2 HD v1.16 and credits?", "Yes", "No")) {
+                if (vita_show_confirm_box("About", "Open UAE4All2 HD v1.17 and credits?", "Yes", "No")) {
                     vita_show_about_box();
                 }
                 break;
@@ -3855,7 +3857,7 @@ void vita_view_system(VitaInputState *input, int *selected_item)
         "Reboot Amiga Emulation",
         "Take Screenshot",
         "FTP File Transfer",
-        "About UAE4All2 HD v1.16",
+        "About UAE4All2 HD v1.17",
         "PS Vita CPU Clock Profile",
         "Check for Updates"
     };
@@ -3928,8 +3930,6 @@ static int s_lib_cover_row = -1;
 static int s_lib_watch_counter = 0;
 static int s_lib_watch_alert = 0;
 static char s_lib_status[160] = "";
-static int s_lib_hdf_slot = -1;
-static int s_lib_floppy_slot = -1;
 static char s_lib_whd_names[VITA_LIBRARY_WHD_MAX][128];
 static int s_lib_whd_count = 0;
 
@@ -4092,7 +4092,7 @@ static int vita_lib_row_matches_filter(int kind, const char *label)
     case VITA_LIB_FILTER_FAVOURITES: return whdload_is_favorite(label);
     case VITA_LIB_FILTER_RECENT:     return whdload_is_recent(label);
     case VITA_LIB_FILTER_FLOPPY:     return kind == VITA_LIB_KIND_FLOPPY;
-    case VITA_LIB_FILTER_WHDLOAD:    return kind == VITA_LIB_KIND_WHDLOAD || kind == VITA_LIB_KIND_LHA;
+    case VITA_LIB_FILTER_WHDLOAD:    return kind == VITA_LIB_KIND_WHDLOAD;
     case VITA_LIB_FILTER_HDF:        return kind == VITA_LIB_KIND_HDF;
     case VITA_LIB_FILTER_CD:         return kind == VITA_LIB_KIND_CD;
     case VITA_LIB_FILTER_LHA:        return kind == VITA_LIB_KIND_LHA;
@@ -4206,75 +4206,47 @@ static int vita_lib_prepare_row(int row_index)
         return 0;
 
     if (row->kind == VITA_LIB_KIND_FLOPPY) {
-        char *drives[4] = { uae4all_image_file0, uae4all_image_file1, uae4all_image_file2, uae4all_image_file3 };
-        int slot = s_lib_floppy_slot;
-
-        if (slot < 0) {
-            for (int i = 0; i < 4; i++) {
-                if (drives[i][0] == '\0') {
-                    slot = i;
-                    break;
-                }
-            }
-        }
-        if (slot < 0)
-            slot = 0;
-        s_lib_floppy_slot = slot;
-
         if (current_cd_image[0] != '\0' || cdrom_is_inserted) {
             cdrom_close_image();
             cdrom_audio_stop();
         }
 
         vita_eject_all_hdf();
+        vita_eject_all_floppies();
         mainMenu_bootHD = 0;
         reset_hdConf();
 
-        if (mainMenu_drives < slot + 1)
-            mainMenu_drives = slot + 1;
+        if (mainMenu_drives < 1)
+            mainMenu_drives = DEFAULT_DRIVES;
 
-        copy_drive_path(drives[slot], entry->path);
+        copy_drive_path(uae4all_image_file0, entry->path);
         mainMenu_whdload_game[0] = '\0';
-        if (slot != 0 || !vita_try_load_media_config(0))
+        if (!vita_try_load_media_config(0) && !vita_is_config_preserved())
             vita_set_launch_media(0);
         whdload_mark_recent(row->label);
         gui_update();
-        snprintf(s_lib_status, sizeof(s_lib_status), "Inserted in DF%d: %s", slot, row->label);
+        snprintf(s_lib_status, sizeof(s_lib_status), "Inserted in DF0: %s", row->label);
         return 1;
     }
 
     if (row->kind == VITA_LIB_KIND_HDF) {
-        char *hdf_files[4] = { uae4all_hard_file0, uae4all_hard_file1, uae4all_hard_file2, uae4all_hard_file3 };
-        int slot = s_lib_hdf_slot;
-
-        if (slot < 0) {
-            for (int i = 0; i < 4; i++) {
-                if (hdf_files[i][0] == '\0') {
-                    slot = i;
-                    break;
-                }
-            }
-        }
-        if (slot < 0)
-            slot = 0;
-        s_lib_hdf_slot = slot;
-
         if (current_cd_image[0] != '\0' || cdrom_is_inserted) {
             cdrom_close_image();
             cdrom_audio_stop();
         }
 
-        copy_drive_path(hdf_files[slot], entry->path);
-        uae4all_hard_file_ro[slot] = 0;
-        make_hard_file_cfg_line(hdf_files[slot]);
+        vita_eject_all_hdf();
+        copy_drive_path(uae4all_hard_file0, entry->path);
+        uae4all_hard_file_ro[0] = 0;
+        make_hard_file_cfg_line(uae4all_hard_file0);
         mainMenu_whdload_game[0] = '\0';
         mainMenu_bootHD = 2;
         reset_hdConf();
-        if (slot != 0 || !vita_try_load_media_config(1))
+        if (!vita_try_load_media_config(1) && !vita_is_config_preserved())
             vita_set_launch_media(1);
         whdload_mark_recent(row->label);
         gui_update();
-        snprintf(s_lib_status, sizeof(s_lib_status), "Mounted in HDF%d: %s", slot + 1, row->label);
+        snprintf(s_lib_status, sizeof(s_lib_status), "Mounted in HDF1: %s", row->label);
         return 1;
     }
 
@@ -4282,6 +4254,9 @@ static int vita_lib_prepare_row(int row_index)
         if (!cdrom_open_image(entry->path))
             return -1;
 
+        vita_eject_all_hdf();
+        mainMenu_bootHD = 0;
+        reset_hdConf();
         mainMenu_whdload_game[0] = '\0';
         vita_eject_all_floppies();
         if (!vita_try_load_media_config(3))

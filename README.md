@@ -1,4 +1,4 @@
-# UAE4ALL2 HD — PlayStation Vita 1.16
+# UAE4ALL2 HD — PlayStation Vita 1.17
 
 A cleaned PlayStation Vita build of UAE4ALL2 HD, an Amiga emulator based on the UAE4ALL2 project.
 
@@ -48,7 +48,7 @@ uae4all2hd.vpk
 - Dedicated CD32 tab with image insert/eject, multi-disc select, one-press CD32 preset, NVRAM reset and CD32 pad remap (Blue, Red, Yellow, Green, Forward, Reverse, Play onto Vita buttons)
 - Animated Boing Ball startup splash with real initialization stages and progress bar
 - Redesigned Kickstart ROM Missing BIOS alert window featuring a DIP-40 microchip icon, color-coded hardware model cards, target path indicator and direct `Browse ROM...` selector
-- About screen with version 1.16, automatic scrolling credits, and built-in GitHub release update checker (`theheroGAC/UAE4ALL2-HD-VITA`) with automatic startup notification badge (`NEW vX.YY`), scrollable release notes modal and VPK downloader to `ux0:/pkgs/` (`System -> Check for Updates`)
+- About screen with version 1.17, automatic scrolling credits, and built-in GitHub release update checker (`theheroGAC/UAE4ALL2-HD-VITA`) with automatic startup notification badge (`NEW vX.YY`), scrollable release notes modal and VPK downloader to `ux0:/pkgs/` (`System -> Check for Updates`)
 - Visible interactive **LHA** filter chip in the Game Library tab with automatic archive extraction and launch
 - Enhanced IPF floppy compatibility with variable-density decoding and weak bit handling (CapsLib)
 - In-game menu seamless RESUME: changing display, control or audio settings resumes without restarting
@@ -284,7 +284,7 @@ The packaged copies are `psp2data/data/sounds/floppy_drive.ogg` and `psp2data/da
 - **Reboot Amiga Emulation**: hard resets the Amiga with the current settings.
 - **Take Screenshot**: captures the next emulated frame as a unique timestamped PNG (`ux0:/data/uae4all/screenshots/<game>_YYYYMMDD_HHMMSS.png`) with Auto Display cropping and an OSD confirmation toast.
 - **FTP File Transfer**: opens the anonymous FTP server on port `1337` with sleep prevention active.
-- **About UAE4All2 HD v1.16**: version 1.16 with scrolling credits.
+- **About UAE4All2 HD v1.17**: version 1.17 with scrolling credits.
 - **PS Vita CPU Clock Profile**: toggle between `Maximum (444 / 222 MHz)` and `Balanced (333 / 166 MHz)` power-saving clocks.
 - **Check for Updates**: connects over HTTPS (`libcurl` + OpenSSL + `app0:/data/cacert.pem`) to `github.com/theheroGAC/UAE4ALL2-HD-VITA/releases/latest`, displays scrollable release notes when a newer release exists, and downloads the updated `.vpk` to `ux0:/pkgs/`. On startup, a non-blocking background check displays a `NEW vX.YY` badge in the header when an update is available.
 - **Startup**: displays `Loading UAE4ALL2 HD...` before the main interface is opened.
@@ -302,7 +302,7 @@ cmake .. -DBUILD_PSP2=ON -DCMAKE_BUILD_TYPE=Release
 ninja uae4all2.vpk
 ```
 
-The build output is `uae4all2hd.vpk`. The Vita package uses Title ID `UAE4ALLHD` and application version `01.16`, so it installs separately from the legacy UAE4ALL2.
+The build output is `uae4all2hd.vpk`. The Vita package uses Title ID `UAE4ALLHD` and application version `01.17`, so it installs separately from the legacy UAE4ALL2.
 
 Ensure the VitaSDK toolchain includes `ftpvita`, `curl`, `ssl`, and `crypto` libraries before building.
 

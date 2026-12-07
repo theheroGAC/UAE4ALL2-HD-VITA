@@ -1130,10 +1130,23 @@ void vita_draw_header(const char *title, VitaGuiTab current_tab, const VitaSyste
     vita_draw_badge(hd_x, 13.0f, "HD VITA", VITA_COLOR_AMIGA_RED, VITA_COLOR_TEXT_WHITE);
 
     const char *model_str;
-    if (changed_prefs.cpu_level == M68020 && mainMenu_chipset == 2 && mainMenu_fastMemory == 0)
+    int chipset_type = mainMenu_chipset & 0xff;
+    if (kickstart == 6 || (changed_prefs.cpu_level == M68020 && chipset_type == 2 && mainMenu_fastMemory == 0 && (current_cd_image[0] != '\0' || cdrom_is_inserted)))
         model_str = "Amiga CD32";
-    else if (changed_prefs.cpu_level == M68020)
+    else if (kickstart == 15 || kickstart == 16)
+        model_str = "Amiga 4000 (AGA)";
+    else if (kickstart == 3 || kickstart == 13 || kickstart == 14 || changed_prefs.cpu_level == M68020 || chipset_type == 2)
         model_str = "Amiga 1200 (AGA)";
+    else if (kickstart == 11 || kickstart == 12)
+        model_str = "Amiga 600 (ECS)";
+    else if (kickstart == 2 || kickstart == 10 || chipset_type == 1)
+        model_str = "Amiga 500+ (ECS)";
+    else if (kickstart == 17)
+        model_str = "Amiga CDTV";
+    else if (kickstart == 4)
+        model_str = "Custom ROM";
+    else if (kickstart == 5)
+        model_str = "AROS 68k";
     else
         model_str = "Amiga 500 (OCS)";
     int hd_width = vita_get_text_width(0.80f, "HD VITA") + 14;
@@ -1504,7 +1517,7 @@ void vita_show_about_box(void)
 {
     static const CreditLine credits[] = {
         { "UAE4ALL2 HD Vita", CR_TITLE },
-        { "Version 1.16 - Amiga Emulator for PS Vita", CR_SUBTITLE },
+        { "Version 1.17 - Amiga Emulator for PS Vita", CR_SUBTITLE },
         { "", CR_EMPTY },
         { "A high-definition port of the classic UAE4ALL Amiga emulator,", CR_TEXT },
         { "now with WHDLoad, HDF, IPF and CD32 support on the Vita.", CR_TEXT },
@@ -1604,7 +1617,7 @@ void vita_show_about_box(void)
         rot_x += 0.045f;
         rot_y += 0.065f;
         vita_draw_boing_ball_3d(dx + 46.0f, dy + 40.0f, 24.0f, rot_x, rot_y);
-        vita_draw_text(dx + 92.0f, dy + 20.0f, VITA_COLOR_AMIGA_RED, 1.15f, "UAE4ALL2 HD Vita v1.16");
+        vita_draw_text(dx + 92.0f, dy + 20.0f, VITA_COLOR_AMIGA_RED, 1.15f, "UAE4ALL2 HD Vita v1.17");
         vita_draw_text(dx + 92.0f, dy + 44.0f, VITA_COLOR_AMIGA_ORANGE, 0.85f, "About & Credits - WHDLoad Edition");
 
         vita_draw_rounded_rect_outline(dx + 16.0f, dy + 76.0f, dw - 32.0f, 1.0f, 0.0f, 1.0f, VITA_COLOR_CARD_BORDER);
@@ -2943,10 +2956,20 @@ void vita_mark_config_preserved(void)
     s_config_preserved = 1;
 }
 
+void vita_reset_config_preserved(void)
+{
+    s_launch_media_override = -1;
+    s_config_preserved = 0;
+}
+
+int vita_is_config_preserved(void)
+{
+    return s_config_preserved;
+}
+
 static int vita_start_action_impl(int force_restart)
 {
     if (emulating && !force_restart && s_launch_media_override < 0) {
-        bReloadKickstart = 0;
         mainMenu_case = MAIN_MENU_CASE_RUN;
         return 1;
     }
@@ -3017,18 +3040,22 @@ static int vita_start_action_impl(int force_restart)
                 kickstart_warning = 1;
         }
     } else if (automatic_media >= 0 && !vita_kickstart_ready()) {
-        static const int preferred_order[] = { 1, 3, 14, 12, 16, 13, 15, 2, 11, 0, 9, 10, 6, 17, 4, 5, 7, 8 };
-        for (int k = 0; k < KICKSTART_ROM_COUNT; k++) {
-            int idx = preferred_order[k];
-            if (vita_kickstart_available(idx)) {
-                kickstart = idx;
-                vita_set_kickstart(kickstart, 1);
-                kickstart_warning = 0;
-                break;
-            }
-        }
-        if (!vita_kickstart_ready())
+        if (s_config_preserved) {
             kickstart_warning = 1;
+        } else {
+            static const int preferred_order[] = { 1, 3, 14, 12, 16, 13, 15, 2, 11, 0, 9, 10, 6, 17, 4, 5, 7, 8 };
+            for (int k = 0; k < KICKSTART_ROM_COUNT; k++) {
+                int idx = preferred_order[k];
+                if (vita_kickstart_available(idx)) {
+                    kickstart = idx;
+                    vita_set_kickstart(kickstart, 1);
+                    kickstart_warning = 0;
+                    break;
+                }
+            }
+            if (!vita_kickstart_ready())
+                kickstart_warning = 1;
+        }
     }
 
     if (kickstart_warning) {

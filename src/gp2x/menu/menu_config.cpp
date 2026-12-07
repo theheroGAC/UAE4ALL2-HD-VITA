@@ -731,7 +731,7 @@ void ApplyCd32Profile(void)
 {
     kickstart = 6;
     mainMenu_CPU_model = 1;
-    mainMenu_chipset = 2;
+    mainMenu_chipset = 2 | 0x100;
     mainMenu_chipMemory = 2;
     mainMenu_fastMemory = 0;
     mainMenu_slowMemory = 0;

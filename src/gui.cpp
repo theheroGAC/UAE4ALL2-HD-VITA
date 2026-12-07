@@ -484,7 +484,7 @@ static void goMenu(void)
 		extern char *savestate_filename;
 		extern char *screenshot_filename;
 		extern int saveMenu_n_savestate;
-		for(int i=0;i<mainMenu_drives;i++)
+		for(int i=0;i<4;i++)
 		{
 			if (i==0 && strcmp(changed_df[0],uae4all_image_file0)) {
 				strcpy(changed_df[0],uae4all_image_file0);
@@ -509,7 +509,7 @@ static void goMenu(void)
 	{
 		extern char *savestate_filename;
 		extern char *screenshot_filename;
-		for(int i=0;i<mainMenu_drives;i++)
+		for(int i=0;i<4;i++)
 		{
 			changed_df[i][0]=0;
 			if (i==0) {
@@ -570,7 +570,12 @@ static void goMenu(void)
 	
 	//remove gfx garbage in pixel array
 	lockscr();
+#ifdef __PSP2__
+	if (prSDLScreen != NULL)
+		SDL_FillRect(prSDLScreen, NULL, 0);
+#else
 	memset((char *) prSDLScreen->pixels, 0, prSDLScreen->h*prSDLScreen->pitch);
+#endif
 	unlockscr();
 #ifdef __PSP2__
 	if (vita_filters_is_active()) {

@@ -1105,7 +1105,8 @@ void memory_reset (void)
 {
     int bnk, bnk_end, custom_start;
 
-    akiko_reset();
+    if (savestate_state != STATE_RESTORE)
+        akiko_reset();
     init_mem_banks ();
 
     allocate_memory ();

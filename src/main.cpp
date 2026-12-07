@@ -48,6 +48,7 @@ extern "C" int main( int argc, char *argv[] );
 #include "drawing.h"
 #include "menu.h" 
 #include "menu_config.h"
+#include "savestate.h"
 #include "gp2xutil.h"
 #include "akiko.h"
 #include "cdrom.h"
@@ -234,7 +235,8 @@ void uae_quit (void)
 
 void reset_all_systems (void)
 {
-    cdrom_audio_stop();
+    if (savestate_state != STATE_RESTORE)
+        cdrom_audio_stop();
     init_eventtab ();
     memory_reset ();
     // the following is a workaround to prevent failed fdopen commands for hdf files

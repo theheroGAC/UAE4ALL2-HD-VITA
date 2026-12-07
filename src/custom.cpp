@@ -2027,6 +2027,9 @@ static _INLINE_ void init_hz (void)
 		maxhpos = MAXHPOS_NTSC;
 		minfirstline = MINFIRSTLINE_NTSC;
 	}
+	time_per_frame = 1000 * 1000 / (isntsc ? 60 : 50);
+	if (sound_available && produce_sound)
+		sound_default_evtime ();
 }
 
 static _INLINE_ void calcdiw (void)

@@ -406,16 +406,22 @@ void vita_get_display_geometry(int *x, int *y, float *sw, float *sh) {
       if (ow < 1) ow = 1;
       if (oh < 1) oh = 1;
       if (mainMenu_shader >= 3 && mainMenu_shader <= 5) {
-        if (x) *x = (960 - ow) / 2;
-        if (y) *y = (544 - oh) / 2;
+        if (x) *x = (960 - prSDLScreen->w) / 2;
+        if (y) *y = (544 - prSDLScreen->h) / 2;
         if (sw) *sw = (float)prSDLScreen->w;
         if (sh) *sh = (float)prSDLScreen->h;
         return;
       }
-      if (x) *x = (int)((960.0f - dw) * 0.5f);
-      if (y) *y = (int)((544.0f - dh) * 0.5f);
-      if (sw) *sw = (float)prSDLScreen->w * (dw / (float)ow);
-      if (sh) *sh = (float)prSDLScreen->h * (dh / (float)oh);
+      int out_x = (int)((960.0f - dw) * 0.5f);
+      int out_y = (int)((544.0f - dh) * 0.5f);
+      float out_sw = (float)prSDLScreen->w * (dw / (float)ow);
+      float out_sh = (float)prSDLScreen->h * (dh / (float)oh);
+      if ((out_x != 0 || out_y != 0) && out_sw == 960.0f && out_sh == 544.0f)
+        out_sw = 959.0f;
+      if (x) *x = out_x;
+      if (y) *y = out_y;
+      if (sw) *sw = out_sw;
+      if (sh) *sh = out_sh;
       return;
     }
   }
@@ -531,6 +537,8 @@ void update_display() {
       surface_h = (int)(msh + 0.5f);
       if (surface_w < 1) surface_w = 1;
       if (surface_h < 1) surface_h = 1;
+      if (surface_w > 960) surface_w = 960;
+      if (surface_h > 544) surface_h = 544;
     } else {
       surface_w = (emu_w <= 480) ? (emu_w * 2) : emu_w;
       surface_h = (emu_h <= 300) ? (emu_h * 2) : emu_h;
@@ -658,7 +666,7 @@ void update_display() {
   vita_reset_auto_display_scaling();
   vita_get_display_geometry(&x, &y, &sw, &sh);
   SDL_SetVideoModeScaling(x, y, sw, sh);
-  SDL_SetVideoModeBilinear((mainMenu_shader == 1 || mainMenu_shader == 2) ? 1 : 0);
+  SDL_SetVideoModeBilinear((mainMenu_shader == 1 || mainMenu_shader == 2 || mainMenu_shader == 6) ? 1 : 0);
   SDL_VITA_SetScreenTextureShader(-1, 0, NULL);
 #else
   // is a shader active?
@@ -692,7 +700,7 @@ void update_display() {
   printf("update_display: SDL_SetVideoModeScaling(%i, %i, %i, %i)\n", x, y,
          (int)sw, (int)sh);
 
-  SDL_SetVideoModeSync(1);
+  SDL_SetVideoModeSync(mainMenu_sound ? 0 : 1);
 #if defined(__PSP2__)
   write_log("[VITA] update_display: scaling and sync done\n");
 #endif

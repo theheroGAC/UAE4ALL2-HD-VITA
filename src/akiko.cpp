@@ -77,6 +77,7 @@ static int cdrom_tx_dma_delay;
 static int cdrom_rx_dma_delay;
 static int cdrom_audiotimeout;
 static int cdrom_playing;
+static int cdrom_paused;
 
 static const int command_lengths[] = { 1, 2, 1, 1, 12, 2, 1, 1, 4, 1, 2, -1, -1, -1, -1, -1 };
 
@@ -319,6 +320,7 @@ static void cdrom_run_command_run(void)
             break;
         case 1: // STOP
             cdrom_audio_stop();
+            cdrom_paused = 0;
             cdrom_audiotimeout = 0;
             cdrom_playing = 0;
             cdrom_data_offset = -1;
@@ -327,14 +329,16 @@ static void cdrom_run_command_run(void)
             len = 2;
             break;
         case 2: // PAUSE
+            cdrom_paused = 1;
             cdrom_audio_pause(1);
-            cdrom_audiotimeout = 0;
             cdrom_result_buffer[1] = cdrom_is_inserted ? (cdrom_playing ? 0x08 : 0x00) : 0xf8;
             len = 2;
             break;
         case 3: // UNPAUSE
+            cdrom_paused = 0;
             cdrom_audio_pause(0);
-            cdrom_audiotimeout = 0;
+            if (cdrom_playing == 1 && cdrom_audiotimeout == 0)
+                cdrom_audiotimeout = 1;
             cdrom_result_buffer[1] = cdrom_is_inserted ? (cdrom_playing ? 0x08 : 0x00) : 0xf8;
             len = 2;
             break;
@@ -348,6 +352,7 @@ static void cdrom_run_command_run(void)
                 len = 2;
             } else if (cdrom_command_buffer[7] & 0x80) { // DATA READ
                 cdrom_audio_stop();
+                cdrom_paused = 0;
                 cdrom_audiotimeout = 0;
                 cdrom_playing = 0;
                 cdrom_data_offset = seekpos;
@@ -362,6 +367,7 @@ static void cdrom_run_command_run(void)
                     cdrom_toc_counter = 0;
                     cdrom_data_offset = -1;
                     cdrom_audio_stop();
+                    cdrom_paused = 0;
                     cdrom_audiotimeout = 0;
                     cdrom_playing = 0;
                     cdrom_result_buffer[1] = 0x00;
@@ -371,11 +377,16 @@ static void cdrom_run_command_run(void)
                 } else {
                     cdrom_toc_counter = -1;
                     cdrom_data_offset = -1;
-                    if (endpos <= seekpos) endpos = seekpos + 1;
-                    cdrom_audio_start((uae_u32)seekpos, (uae_u32)endpos);
+                    cdrom_paused = 0;
                     cdrom_result_buffer[1] = 0x42;
                     cdrom_playing = 1;
-                    cdrom_audiotimeout = 10;
+                    if (endpos <= seekpos || (uae_u32)seekpos >= cdrom_get_capacity()) {
+                        cdrom_audio_stop();
+                        cdrom_audiotimeout = -3;
+                    } else {
+                        cdrom_audio_start((uae_u32)seekpos, (uae_u32)endpos);
+                        cdrom_audiotimeout = cdrom_audio_is_playing() ? 10 : -3;
+                    }
                     write_log("[AKIKO] PLAY AUDIO from %d to %d\n", seekpos, endpos);
                     len = 2;
                 }
@@ -588,14 +599,17 @@ void akiko_hsync_handler(int vpos)
     } else if (cd_initialized < 2) {
         return;
     } else {
-        if (cdrom_playing == 2 && !cdrom_audio_is_playing()) {
+        if (cdrom_playing == 2 && !cdrom_paused && !cdrom_audio_is_playing() && !cdrom_audio_is_paused()) {
             cdrom_playing = 0;
-            cdrom_audiotimeout = -2;
+            cdrom_audiotimeout = -1;
         }
 
-        if (cdrom_audiotimeout > 1) {
+        if (framesync && cdrom_audiotimeout > 1 && !cdrom_paused) {
             cdrom_audiotimeout--;
-        } else if (cdrom_audiotimeout == 1 && cdrom_can_return_data() && !cdrom_command_active) {
+        } else if (cdrom_audiotimeout == -1 && cdrom_can_return_data() && !cdrom_command_active) {
+            cdrom_audio_stop();
+            cdrom_audiotimeout = -2;
+        } else if (cdrom_audiotimeout == 1 && !cdrom_paused && cdrom_can_return_data() && !cdrom_command_active) {
             if (!cdrom_playing)
                 cdrom_playing = 1;
             if (cdrom_playing == 1) {
@@ -608,11 +622,12 @@ void akiko_hsync_handler(int vpos)
             cdrom_audiotimeout = 0;
         } else if (cdrom_audiotimeout == -2 && cdrom_can_return_data() && !cdrom_command_active) {
             cdrom_result_buffer[0] = 4;
-            cdrom_result_buffer[1] = 0x04;
+            cdrom_result_buffer[1] = 0x00;
             cdrom_start_return_data(2);
             cdrom_audiotimeout = 0;
             akiko_internal();
         } else if (cdrom_audiotimeout == -3 && cdrom_can_return_data() && !cdrom_command_active) {
+            cdrom_playing = 0;
             cdrom_result_buffer[0] = 4;
             cdrom_result_buffer[1] = 0x80;
             cdrom_start_return_data(2);
@@ -1174,6 +1189,7 @@ void akiko_init(void)
     cdrom_rx_dma_delay = 0;
     cdrom_audiotimeout = 0;
     cdrom_playing = 0;
+    cdrom_paused = 0;
     cdrom_audio_stop();
     akiko_c2p_read_offset = -1;
     akiko_c2p_write_offset = 0;
@@ -1193,12 +1209,13 @@ uae_u8 *akiko_save_state(int *length)
 {
     uae_u8 *buffer = (uae_u8 *)malloc(1024);
     uae_u8 *dst = buffer;
-    uae_u32 audio_start, audio_end, audio_phase;
+    uae_u32 audio_start, audio_end;
+    uae_u64 audio_phase;
     int audio_playing, audio_paused;
 
     if (!buffer) return NULL;
-    cdrom_audio_get_state(&audio_start, &audio_end, &audio_phase, &audio_playing, &audio_paused);
-    save_u32(2);
+    cdrom_audio_get_state64(&audio_start, &audio_end, &audio_phase, &audio_playing, &audio_paused);
+    save_u32(3);
     save_u32(cdrom_intreq);
     save_u32(cdrom_intena);
     save_u32(cdrom_addressdata);
@@ -1220,9 +1237,16 @@ uae_u8 *akiko_save_state(int *length)
     save_string(current_cd_image);
     save_u32(audio_start);
     save_u32(audio_end);
-    save_u32(audio_phase);
+    save_u32((uae_u32)(audio_phase & 0xffffffffu));
     save_u8((uae_u8)audio_playing);
     save_u8((uae_u8)audio_paused);
+    save_u32((uae_u32)(audio_phase >> 32));
+    save_u32((uae_u32)cdrom_playing);
+    save_u32((uae_u32)cdrom_paused);
+    save_u32((uae_u32)cdrom_audiotimeout);
+    save_u32((uae_u32)cdrom_speed);
+    save_u32((uae_u32)cdrom_seek_delay);
+    save_u32((uae_u32)cdrom_get_current_disc());
     if (length) *length = (int)(dst - buffer);
     return buffer;
 }
@@ -1231,12 +1255,13 @@ uae_u8 *akiko_restore_state(uae_u8 *source)
 {
     uae_u8 *src = source;
     char *image;
-    uae_u32 audio_start, audio_end, audio_phase;
+    uae_u32 audio_start, audio_end, audio_phase_lo, audio_phase_hi = 0;
+    uae_u64 audio_phase;
     int audio_playing, audio_paused;
 
     if (!source) return source;
     uae_u32 ver = restore_u32();
-    if (ver != 2) return source;
+    if (ver != 2 && ver != 3) return source;
     cdrom_intreq = restore_u32();
     cdrom_intena = restore_u32();
     cdrom_addressdata = restore_u32();
@@ -1259,15 +1284,36 @@ uae_u8 *akiko_restore_state(uae_u8 *source)
     cdrom_toc_counter = (int)restore_u32();
     cd_initialized = (int)restore_u32();
     image = restore_string();
-    if (image && image[0]) cdrom_open_image(image);
-    else cdrom_close_image();
+    if (image && image[0]) {
+        if (!cdrom_is_inserted || strcmp(current_cd_image, image) != 0)
+            cdrom_open_image(image);
+    } else {
+        cdrom_close_image();
+    }
     free(image);
     audio_start = restore_u32();
     audio_end = restore_u32();
-    audio_phase = restore_u32();
+    audio_phase_lo = restore_u32();
     audio_playing = restore_u8();
     audio_paused = restore_u8();
-    cdrom_audio_set_state(audio_start, audio_end, audio_phase, audio_playing, audio_paused);
+    if (ver >= 3) {
+        int disc_idx;
+        audio_phase_hi = restore_u32();
+        cdrom_playing = (int)restore_u32();
+        cdrom_paused = (int)restore_u32();
+        cdrom_audiotimeout = (int)restore_u32();
+        cdrom_speed = (int)restore_u32();
+        cdrom_seek_delay = (int)restore_u32();
+        disc_idx = (int)restore_u32();
+        if (cdrom_get_disc_count() > 1 && disc_idx >= 0 && disc_idx != cdrom_get_current_disc())
+            cdrom_select_disc(disc_idx);
+    } else {
+        cdrom_playing = audio_playing ? 2 : 0;
+        cdrom_paused = (audio_playing && audio_paused) ? 1 : 0;
+        cdrom_audiotimeout = 0;
+    }
+    audio_phase = ((uae_u64)audio_phase_hi << 32) | (uae_u64)audio_phase_lo;
+    cdrom_audio_set_state64(audio_start, audio_end, audio_phase, audio_playing, audio_paused);
     akiko_update_irq();
     return src;
 }

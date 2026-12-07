@@ -47,6 +47,7 @@
 #include "osd.h"
 #include "rpt.h"
 #include "events.h"
+#include "gensound.h"
 
 #if defined(__PSP2__) || defined(__SWITCH__)
 #define SDL_PollEvent PSP2_PollEvent
@@ -242,9 +243,9 @@ void flush_block ()
 	{
 		drawfinished=0;
 		if (vita_filters_is_active()) {
-			SDL_UnlockSurface(prSDLScreen);
-			vita_filters_present();
 			SDL_LockSurface(prSDLScreen);
+			vita_filters_present();
+			SDL_UnlockSurface(prSDLScreen);
 		}
 		if (savestate_state == STATE_DOSAVE)
 		{
@@ -300,7 +301,7 @@ void flush_block ()
 		} else
 		{
 			unsigned long start = read_processor_time();
-			if(start < next_synctime && next_synctime - start > time_per_frame - 1000)
+			if(produce_sound < 2 && start < next_synctime && next_synctime - start > time_per_frame - 1000)
 				SDL_Delay(((next_synctime - start) - 1000) / 1000);
 			vita_apply_auto_display_scaling();
 			OSD_Render(prSDLScreen);
