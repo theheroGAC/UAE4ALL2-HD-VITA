@@ -171,7 +171,7 @@ static void draw_osd_message(SDL_Surface *surface)
     if (mainMenu_displayAuto && autoDisplayRect.valid && autoDisplayRect.width > 0) {
 #if defined(__PSP2__)
         if (vita_filters_is_active()) {
-            if (mainMenu_shader >= 3 && mainMenu_shader <= 5) {
+            if (vita_filters_is_native_grid()) {
                 active_w = surface->w;
             } else {
                 int ow = 0, oh = 0;

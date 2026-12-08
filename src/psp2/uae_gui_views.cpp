@@ -746,7 +746,7 @@ void vita_view_floppy(VitaInputState *input, int *selected_item)
             if (res == 1) {
                 if (*selected_item == 0) {
                     copy_drive_path(uae4all_image_file0, new_file);
-                    if (!emulating && !vita_try_load_media_config(0) && !vita_is_config_preserved())
+                    if (!emulating && !vita_try_load_media_config(0))
                         vita_set_launch_media(0);
                 }
                 if (*selected_item == 1) copy_drive_path(uae4all_image_file1, new_file);
@@ -1170,6 +1170,10 @@ void vita_view_hard_disk(VitaInputState *input, int *selected_item)
                 reset_hdConf();
                 if (*selected_item != 0 || !vita_try_load_media_config(1))
                     vita_set_launch_media(1);
+                else if (emulating || kickstart == 6 || (kickstart >= 2 && (mainMenu_fastMemory == 0 || changed_prefs.fastmem_size == 0))) {
+                    vita_apply_media_preset(1);
+                    bReloadKickstart = 1;
+                }
                 gui_update();
             } else if (res == 2) {
                 hdf_files[*selected_item][0] = 0;
@@ -2617,7 +2621,7 @@ void vita_view_cd32(VitaInputState *input, int *selected_item)
 }
 void vita_view_display(VitaInputState *input, int *selected_item)
 {
-    const int total_items = 13;
+    const int total_items = mainMenu_vitaExpertMode ? 13 : 4;
     const float start_y = VITA_LIST_START_Y;
     const float item_h = VITA_LIST_ITEM_H;
     const float item_gap = VITA_LIST_ITEM_GAP;
@@ -3699,7 +3703,8 @@ void vita_view_system(VitaInputState *input, int *selected_item)
         return;
     }
 
-    const int total_items = 14;
+    static const int simple_sys_map[9] = { 0, 1, 7, 8, 9, 10, 11, 14, 12 };
+    const int total_items = mainMenu_vitaExpertMode ? 15 : 9;
     if (*selected_item < 0) *selected_item = 0;
     if (*selected_item >= total_items) *selected_item = total_items - 1;
 
@@ -3712,13 +3717,23 @@ void vita_view_system(VitaInputState *input, int *selected_item)
         if (*selected_item >= total_items) *selected_item = 0;
     }
 
-    if ((input->pressed & (SCE_CTRL_LEFT | SCE_CTRL_RIGHT)) && *selected_item == 12) {
+    int cur_action = mainMenu_vitaExpertMode ? *selected_item : simple_sys_map[*selected_item];
+
+    if ((input->pressed & (SCE_CTRL_LEFT | SCE_CTRL_RIGHT)) && cur_action == 0) {
+        mainMenu_vitaExpertMode = 1 - mainMenu_vitaExpertMode;
+        vita_ui_mode_save();
+    }
+    if ((input->pressed & (SCE_CTRL_LEFT | SCE_CTRL_RIGHT)) && cur_action == 13) {
         mainMenu_vitaCpuProfile = 1 - mainMenu_vitaCpuProfile;
         vita_apply_cpu_clock();
     }
     if (input->pressed & SCE_CTRL_CROSS) {
-        switch (*selected_item) {
-            case 0: {
+        switch (cur_action) {
+            case 0:
+                mainMenu_vitaExpertMode = 1 - mainMenu_vitaExpertMode;
+                vita_ui_mode_save();
+                break;
+            case 1: {
                 int has_game_media = uae4all_image_file0[0] != '\0' ||
                                      (mainMenu_bootHD == 2 && uae4all_hard_file0[0] != '\0') ||
                                      (mainMenu_bootHD == 1 && (mainMenu_whdload_game[0] != '\0' || uae4all_hard_dir[0] != '\0')) ||
@@ -3730,13 +3745,13 @@ void vita_view_system(VitaInputState *input, int *selected_item)
                     vita_show_message_box("Save Error", "Failed to save game configuration.", "OK (X)");
                 break;
             }
-            case 1: {
+            case 2: {
                 int res = saveconfig(4);
                 if (res == 1)
                     vita_show_message_box("Config Saved", "Configuration saved successfully as custom file.", "OK (X)");
                 break;
             }
-            case 2: {
+            case 3: {
                 char load_path[512];
                 load_path[0] = '\0';
                 int res = vita_gui_run_browser(load_path, "ux0:/data/uae4all/conf", 9);
@@ -3757,13 +3772,13 @@ void vita_view_system(VitaInputState *input, int *selected_item)
                 }
                 break;
             }
-            case 3:
+            case 4:
                 if (saveconfig(1))
                     vita_show_message_box("Default Saved", "Configuration saved as default (uaeconfig.conf).", "OK (X)");
                 else
                     vita_show_message_box("Save Error", "Failed to save uaeconfig.conf.", "OK (X)");
                 break;
-            case 4:
+            case 5:
                 loadconfig(1);
                 if (kickstart != 4 || uae4all_init_rom(romfile) == -1)
                     vita_set_kickstart(kickstart, 1);
@@ -3776,11 +3791,12 @@ void vita_view_system(VitaInputState *input, int *selected_item)
                 gui_update();
                 vita_show_message_box("Default Loaded", "Default configuration reloaded from uaeconfig.conf.", "OK (X)");
                 break;
-            case 5:
+            case 6:
                 if (vita_show_confirm_box("Reset Settings", "Restore default settings for all parameters?", "Yes", "No")) {
                     SetDefaultMenuSettings(1);
                     vita_reset_config_preserved();
                     vita_library_autoscan_save();
+                    vita_ui_mode_save();
                     int default_kickstart_loaded = vita_set_kickstart(kickstart, 1);
                     bReloadKickstart = 1;
                     UpdateChipsetSettings();
@@ -3795,19 +3811,19 @@ void vita_view_system(VitaInputState *input, int *selected_item)
                         kickstart_warning = 1;
                 }
                 break;
-            case 6:
+            case 7:
                 mainMenu_autosave = 1 - mainMenu_autosave;
                 break;
-            case 7:
+            case 8:
                 mainMenu_libraryAutoScan = 1 - mainMenu_libraryAutoScan;
                 vita_library_autoscan_save();
                 break;
-            case 8:
+            case 9:
                 bReloadKickstart = 1;
                 if (emulating || vita_start_action_restart())
                     mainMenu_case = MAIN_MENU_CASE_RESET;
                 break;
-            case 9:
+            case 10:
                 if (emulating) {
                     vita_screenshot_request = 1;
                     mainMenu_case = MAIN_MENU_CASE_RUN;
@@ -3815,23 +3831,23 @@ void vita_view_system(VitaInputState *input, int *selected_item)
                     vita_show_message_box("Screenshot", "Launch a game before taking a screenshot.", "OK (X)");
                 }
                 break;
-            case 10:
+            case 11:
                 if (vita_ftp_start() == 0) {
                     s_ftp_modal_open = true;
                 } else {
                     vita_show_message_box("FTP Server", "Unable to start FTP service. Check Wi-Fi connection.", "OK (X)");
                 }
                 break;
-            case 11:
-                if (vita_show_confirm_box("About", "Open UAE4All2 HD v1.17 and credits?", "Yes", "No")) {
+            case 12:
+                if (vita_show_confirm_box("About", "Open UAE4All2 HD v1.18 and credits?", "Yes", "No")) {
                     vita_show_about_box();
                 }
                 break;
-            case 12:
+            case 13:
                 mainMenu_vitaCpuProfile = 1 - mainMenu_vitaCpuProfile;
                 vita_apply_cpu_clock();
                 break;
-            case 13:
+            case 14:
                 vita_show_update_popup(1);
                 break;
         }
@@ -3845,7 +3861,8 @@ void vita_view_system(VitaInputState *input, int *selected_item)
     const int visible_items = vita_list_visible_rows(start_y, item_h, item_gap);
     int first_item = *selected_item >= visible_items ? *selected_item - visible_items + 1 : 0;
 
-    static const char *system_titles[14] = {
+    static const char *system_titles[15] = {
+        "Interface Mode",
         "Save Game Configuration",
         "Save Configuration As...",
         "Load Configuration...",
@@ -3857,11 +3874,12 @@ void vita_view_system(VitaInputState *input, int *selected_item)
         "Reboot Amiga Emulation",
         "Take Screenshot",
         "FTP File Transfer",
-        "About UAE4All2 HD v1.17",
+        "About UAE4All2 HD v1.18",
         "PS Vita CPU Clock Profile",
         "Check for Updates"
     };
-    static const char *system_subtitles[14] = {
+    static const char *system_subtitles[15] = {
+        "Switch between Simple (5 essential tabs) and Expert (all 11 advanced tabs)",
         "Save all disk, display, and hardware settings for current game",
         "Save current configuration with a custom filename via on-screen keyboard",
         "Browse and load custom configuration from ux0:/data/uae4all/conf/",
@@ -3877,34 +3895,38 @@ void vita_view_system(VitaInputState *input, int *selected_item)
         "Switch between Maximum (444/222 MHz) and Balanced Battery (333/166 MHz)",
         "Check github.com/theheroGAC/UAE4ALL2-HD-VITA for a new VPK release"
     };
-    static const char *system_badges[14] = { "SAVE", "SAVE AS", "LOAD", "SAVE DEF", "LOAD DEF", "RESET", "AUTO", "SCAN", "REBOOT", "SHOT", "FTP", "ABOUT", "CLOCK", "UPDATE" };
+    static const char *system_badges[15] = { "MODE", "SAVE", "SAVE AS", "LOAD", "SAVE DEF", "LOAD DEF", "RESET", "AUTO", "SCAN", "REBOOT", "SHOT", "FTP", "ABOUT", "CLOCK", "UPDATE" };
 
     for (int i = 0; i < visible_items; i++) {
         int item = first_item + i;
         if (item >= total_items) break;
+        int action = mainMenu_vitaExpertMode ? item : simple_sys_map[item];
         float y = start_y + (float)i * (item_h + item_gap);
         bool focused = (*selected_item == item);
-        if (item == 6) {
-            vita_draw_switch_item(card_x, y, card_w, item_h, system_titles[item], mainMenu_autosave == 1, focused);
-        } else if (item == 7) {
-            vita_draw_switch_item(card_x, y, card_w, item_h, system_titles[item], mainMenu_libraryAutoScan == 1, focused);
-        } else if (item == 10) {
-            vita_draw_button_item(card_x, y, card_w, item_h, system_titles[item],
+        if (action == 0) {
+            vita_draw_selector_item(card_x, y, card_w, item_h, system_titles[action],
+                mainMenu_vitaExpertMode ? "Expert (All 11 Tabs)" : "Simple (5 Essential Tabs)", focused);
+        } else if (action == 7) {
+            vita_draw_switch_item(card_x, y, card_w, item_h, system_titles[action], mainMenu_autosave == 1, focused);
+        } else if (action == 8) {
+            vita_draw_switch_item(card_x, y, card_w, item_h, system_titles[action], mainMenu_libraryAutoScan == 1, focused);
+        } else if (action == 11) {
+            vita_draw_button_item(card_x, y, card_w, item_h, system_titles[action],
                 vita_ftp_is_running() ? "Anonymous upload server active" : "Start anonymous upload server",
                 vita_ftp_is_running() ? "ON" : "OFF", focused, vita_ftp_is_running());
-        } else if (item == 12) {
-            vita_draw_selector_item(card_x, y, card_w, item_h, system_titles[item],
+        } else if (action == 13) {
+            vita_draw_selector_item(card_x, y, card_w, item_h, system_titles[action],
                 mainMenu_vitaCpuProfile == 1 ? "Balanced (333 / 166 MHz)" : "Maximum (444 / 222 MHz)", focused);
-        } else if (item == 13 && vita_updater_has_update()) {
+        } else if (action == 14 && vita_updater_has_update()) {
             char upd_sub[128];
             char upd_badge[32];
             snprintf(upd_sub, sizeof(upd_sub), "Nuova versione v%s disponibile! Press X to view & download", vita_updater_latest_version());
             snprintf(upd_badge, sizeof(upd_badge), "NEW v%s", vita_updater_latest_version());
-            vita_draw_button_item_custom(card_x, y, card_w, item_h, system_titles[item],
+            vita_draw_button_item_custom(card_x, y, card_w, item_h, system_titles[action],
                 upd_sub, upd_badge, VITA_COLOR_SUCCESS, focused, true);
         } else {
-            vita_draw_button_item(card_x, y, card_w, item_h, system_titles[item],
-                system_subtitles[item], system_badges[item], focused, false);
+            vita_draw_button_item(card_x, y, card_w, item_h, system_titles[action],
+                system_subtitles[action], system_badges[action], focused, false);
         }
     }
     vita_draw_list_page_indicator(*selected_item, total_items, visible_items);
@@ -4221,7 +4243,7 @@ static int vita_lib_prepare_row(int row_index)
 
         copy_drive_path(uae4all_image_file0, entry->path);
         mainMenu_whdload_game[0] = '\0';
-        if (!vita_try_load_media_config(0) && !vita_is_config_preserved())
+        if (!vita_try_load_media_config(0))
             vita_set_launch_media(0);
         whdload_mark_recent(row->label);
         gui_update();
@@ -4242,8 +4264,12 @@ static int vita_lib_prepare_row(int row_index)
         mainMenu_whdload_game[0] = '\0';
         mainMenu_bootHD = 2;
         reset_hdConf();
-        if (!vita_try_load_media_config(1) && !vita_is_config_preserved())
+        if (!vita_try_load_media_config(1))
             vita_set_launch_media(1);
+        else if (kickstart == 6 || (kickstart >= 2 && (mainMenu_fastMemory == 0 || changed_prefs.fastmem_size == 0))) {
+            vita_apply_media_preset(1);
+            bReloadKickstart = 1;
+        }
         whdload_mark_recent(row->label);
         gui_update();
         snprintf(s_lib_status, sizeof(s_lib_status), "Mounted in HDF1: %s", row->label);

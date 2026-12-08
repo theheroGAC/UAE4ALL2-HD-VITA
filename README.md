@@ -1,4 +1,4 @@
-# UAE4ALL2 HD — PlayStation Vita 1.17
+# UAE4ALL2 HD — PlayStation Vita 1.18
 
 A cleaned PlayStation Vita build of UAE4ALL2 HD, an Amiga emulator based on the UAE4ALL2 project.
 
@@ -29,7 +29,7 @@ uae4all2hd.vpk
 - Savestates with 10 slots, preview thumbnails, and cached date/time metadata (`DD/MM HH:MM`)
 - Virtual keyboard, calibrated front/rear touch controls, analog mouse, and Right Analog Stick quick actions (2nd Joystick / Space / Return / Esc / F1)
 - Advanced Autofire with configurable speeds (Slow, Medium, Turbo) and Trigger modes (Hold Fire Button / Continuous)
-- Zero-lag Vita display shaders (`Point (Crisp)`, `Bilinear (Smooth)`, `Sharp Bilinear`, `CRT Scanlines (50%)`, `CRT Aperture Grille`, `LCD3x Handheld`, `Scale2x Smooth`) and aspect-ratio scaling (4:3, 5:4, 16:9)
+- Zero-lag ARM NEON Vita display shaders (`Point (Crisp)`, `Bilinear (Smooth)`, `Sharp Bilinear`, `CRT Lottes (Curved)`, `CRT Hyllian (Curved)`, `CRT Scanlines (Curved)`, `CRT Aperture (Curved)`, `Composite TV (Curved)`, `LCD3x Handheld`, `Scale2x Smooth`) and aspect-ratio scaling (4:3, 5:4, 16:9)
 - Crisp SDF-rendered PlayStation button glyphs (`Cross`, `Circle`, `Square`, `Triangle`, `L`/`R`, `START`/`SELECT`, `D-Pad`, `Analog`) across all menus and overlays
 - **Auto Display & Auto Center**: Dynamic hardware DIW and copper tracking enabled by default, eliminating manual offset adjustments and black borders with perfect on-screen centering
 - Centered 320x286 Full Frame PAL display mode with complete overscan coverage (Project-X HUD, score and power bars visible simultaneously)
@@ -38,7 +38,7 @@ uae4all2hd.vpk
 - Seamless game launch: clean black transition screen displaying "Caricamento in corso..." and game title, eliminating menu ghosting and 1-second freezes during WHDLoad loading
 - Fixed START button handling: toggles the virtual keyboard (VKBD) in non-CD32 games without triggering CD32 Play/Pause
 - Streamlined on-screen indicators: removed redundant top-right activity boxes so only the native UAE status bar renders when enabled
-- Vita menu with game library, floppy, hard disk, WHDLoad, presets, hardware, CD32, display, controls, savestates and system tabs (short labels: Lib, Floppy, HDD, WHD, Preset, HW, CD32, Video, Pad, Save, Sys)
+- Streamlined Vita **Simple / Expert** menu (`System -> Interface Mode`): **Simple Mode** displays 5 clean tabs (`Library`, `Display`, `Controls`, `Savestates`, `System`), while **Expert Mode** unlocks all 11 tabs (`Lib`, `Floppy`, `HDD`, `WHD`, `Preset`, `HW`, `CD32`, `Video`, `Pad`, `Save`, `Sys`) and advanced overscan/hardware options
 - Multi-partition storage browser supporting `ux0:`, `uma0:`, `ur0:`, `imc0:` and `xmc0:` (cycle partitions with `SELECT`) across floppies, HDFs, LHA archives, configs, savestates and Kickstart ROMs
 - Game Library tab with recursive scan of configured folders, cached index, automatic stale check, `RECENT` play history filter, OSK text search, Boxart Cover Downloader (`CIRCLE`), and visible touch/SELECT filter pills (`ALL`, `FAV`, `RECENT`, `FLOPPY`, `WHDLOAD`, `HDF`, `CD32`, `LHA`)
 - One-press game launch from the Library for ADF/IPF, HDF, WHDLoad, LHA and CD32 images, plus TRIANGLE favourites shared with the WHDLoad tab
@@ -48,7 +48,7 @@ uae4all2hd.vpk
 - Dedicated CD32 tab with image insert/eject, multi-disc select, one-press CD32 preset, NVRAM reset and CD32 pad remap (Blue, Red, Yellow, Green, Forward, Reverse, Play onto Vita buttons)
 - Animated Boing Ball startup splash with real initialization stages and progress bar
 - Redesigned Kickstart ROM Missing BIOS alert window featuring a DIP-40 microchip icon, color-coded hardware model cards, target path indicator and direct `Browse ROM...` selector
-- About screen with version 1.17, automatic scrolling credits, and built-in GitHub release update checker (`theheroGAC/UAE4ALL2-HD-VITA`) with automatic startup notification badge (`NEW vX.YY`), scrollable release notes modal and VPK downloader to `ux0:/pkgs/` (`System -> Check for Updates`)
+- About screen with version 1.18, Display & CRT shader credits, automatic scrolling credits, and built-in GitHub release update checker (`theheroGAC/UAE4ALL2-HD-VITA`) with automatic startup notification badge (`NEW vX.YY`), scrollable release notes modal and VPK downloader to `ux0:/pkgs/` (`System -> Check for Updates`)
 - Visible interactive **LHA** filter chip in the Game Library tab with automatic archive extraction and launch
 - Enhanced IPF floppy compatibility with variable-density decoding and weak bit handling (CapsLib)
 - In-game menu seamless RESUME: changing display, control or audio settings resumes without restarting
@@ -249,9 +249,12 @@ The Display tab provides zero-lag Vita shaders/filters, video preset modes (200 
 - **Point (Crisp)**: pure hardware nearest-neighbor pixel output with `Bilinear` disabled.
 - **Bilinear (Smooth)**: hardware GPU bilinear filtering for smooth edges.
 - **Sharp Bilinear**: ARM NEON `2x` integer pre-upscale combined with hardware bilinear edge smoothing to preserve crisp pixel interiors without shimmer.
-- **CRT Scanlines (50%)**: native `1:1` Vita screen rendering with sharp alternating scanlines (`100%` / `25%`) and zero GXM moiré or blur.
-- **CRT Aperture Grille**: native `1:1` RGB Trinitron phosphor triad columns combined with `50%` horizontal scanlines across both Lo-Res and Hi-Res screens.
-- **LCD3x Handheld**: native `1:1` `3x3` handheld LCD matrix cell grid across the viewport.
+- **CRT Lottes (Curved)**: ARM NEON phosphor horizontal softening, wide `4 px` glowing CRT scanline bands, and 4-sided curved CRT glass bezel with rounded corners.
+- **CRT Hyllian (Curved)**: crisp horizontal phosphor clarity paired with `3 px` scanline bands (`25%` dark gap) and curved CRT bezel corners.
+- **CRT Scanlines (Curved)**: native Vita screen rendering with sharp alternating `50%` horizontal scanlines and curved CRT bezel.
+- **CRT Aperture (Curved)**: native RGB aperture grille columns combined with `50%` horizontal scanlines and curved CRT bezel.
+- **Composite TV (Curved)**: horizontal chroma/checkerboard dither blending with `50%` TV scanlines and curved CRT bezel.
+- **LCD3x Handheld**: native `3x3` flat handheld LCD matrix cell grid across the viewport.
 - **Scale2x Smooth**: sharp EPX/AdvMAME `2x` edge smoothing in Lo-Res and edge-aware vertical smoothing in Hi-Res with hardware bilinear disabled.
 
 ### Auto Display & Auto Center
@@ -278,13 +281,14 @@ The packaged copies are `psp2data/data/sounds/floppy_drive.ogg` and `psp2data/da
 
 ## System tab
 
+- **Interface Mode**: switch between `Simple (5 Essential Tabs)` for straightforward Library-first play and `Expert (All 11 Tabs)` for full hardware, floppy, HDF, WHDLoad, CD32, and Display overscan controls (saved immediately to `ux0:/data/uae4all/conf/ui_mode.cfg`).
 - **Save Game Configuration / Save As / Load**: writes `ux0:/data/uae4all/conf/uaeconfig.conf` (or custom/per-game configs).
 - **Restore Default Settings**: resets CPU, chipset, memory, Kickstart, floppies, HDFs, CD, display, audio and controls to factory defaults in memory (does not write any file).
 - **Auto-save on Exit / Library Auto-Scan on Startup**: toggle automatic exit save states and startup library scanning.
 - **Reboot Amiga Emulation**: hard resets the Amiga with the current settings.
 - **Take Screenshot**: captures the next emulated frame as a unique timestamped PNG (`ux0:/data/uae4all/screenshots/<game>_YYYYMMDD_HHMMSS.png`) with Auto Display cropping and an OSD confirmation toast.
 - **FTP File Transfer**: opens the anonymous FTP server on port `1337` with sleep prevention active.
-- **About UAE4All2 HD v1.17**: version 1.17 with scrolling credits.
+- **About UAE4All2 HD v1.18**: version 1.18 with scrolling emulator and CRT shader credits.
 - **PS Vita CPU Clock Profile**: toggle between `Maximum (444 / 222 MHz)` and `Balanced (333 / 166 MHz)` power-saving clocks.
 - **Check for Updates**: connects over HTTPS (`libcurl` + OpenSSL + `app0:/data/cacert.pem`) to `github.com/theheroGAC/UAE4ALL2-HD-VITA/releases/latest`, displays scrollable release notes when a newer release exists, and downloads the updated `.vpk` to `ux0:/pkgs/`. On startup, a non-blocking background check displays a `NEW vX.YY` badge in the header when an update is available.
 - **Startup**: displays `Loading UAE4ALL2 HD...` before the main interface is opened.
@@ -302,7 +306,7 @@ cmake .. -DBUILD_PSP2=ON -DCMAKE_BUILD_TYPE=Release
 ninja uae4all2.vpk
 ```
 
-The build output is `uae4all2hd.vpk`. The Vita package uses Title ID `UAE4ALLHD` and application version `01.17`, so it installs separately from the legacy UAE4ALL2.
+The build output is `uae4all2hd.vpk`. The Vita package uses Title ID `UAE4ALLHD` and application version `01.18`, so it installs separately from the legacy UAE4ALL2.
 
 Ensure the VitaSDK toolchain includes `ftpvita`, `curl`, `ssl`, and `crypto` libraries before building.
 
@@ -332,6 +336,10 @@ This project is a derivative work and would not exist without the original UAE4A
 - **wronghands** for the menu font, keyboard styles and design ideas
 - **CrashMidnick** for the French virtual keyboard
 - **Xerpi** and **frangarCJ** for Vita2D and shader-library work
+- **Timothy Lottes** for CRT Lottes scanlines and shadow-mask concepts
+- **Hyllian (Sergio Moreira)** for CRT Hyllian shader design
+- **Andrea Mazzoleni** for the Scale2x (AdvanceMAME) edge-smoothing algorithm
+- **Gigaherz & libretro** for LCD3x, Aperture Grille and CRT display preset inspiration
 - **The VitaSDK Team** for VitaSDK toolchain and libraries
 - **Bert Jahn (Wepl)** for WHDLoad (http://www.whdload.de)
 - **Aminet** for the Amiga software and WHDLoad game archive (https://aminet.net)

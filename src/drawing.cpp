@@ -2234,15 +2234,14 @@ static _INLINE_ int status_area_lines (void)
     return auto_display_area_lines > 0 ? auto_display_area_lines : mainMenu_displayedLines;
 }
 
-static _INLINE_ void draw_status_line (int line, int top_mode)
+static _INLINE_ int status_gfxvid_width (void)
 {
-    int x, y, i, j, led, on;
-    int on_rgb, off_rgb, c;
-    int track;
     int gfxvid_width;
 
     if (auto_display_status_width > 0)
         gfxvid_width = auto_display_status_width;
+    else if (displayAutoMode)
+        gfxvid_width = mainMenu_displayHires ? 640 : 320;
     else if (mainMenu_displayHires)
         gfxvid_width = var_GFXVIDINFO_WIDTH * 2;
     else
@@ -2253,6 +2252,16 @@ static _INLINE_ void draw_status_line (int line, int top_mode)
         if (gfxvid_width > row_pixels)
             gfxvid_width = row_pixels;
     }
+    return gfxvid_width;
+}
+
+static _INLINE_ void draw_status_line (int line, int top_mode)
+{
+    int x, y, i, j, led, on;
+    int on_rgb, off_rgb, c;
+    int track;
+    int gfxvid_width = status_gfxvid_width();
+
     if (gfxvid_width < TD_PADX + TD_LED_WIDTH)
         gfxvid_width = TD_PADX + TD_LED_WIDTH;
 
@@ -2305,7 +2314,7 @@ static _INLINE_ void draw_status_line (int line, int top_mode)
 
 static _INLINE_ void draw_status_vertical (int line)
 {
-    int gfxvid_width;
+    int gfxvid_width = status_gfxvid_width();
     int x;
     int i;
     int segment_h = 7;
@@ -2320,18 +2329,6 @@ static _INLINE_ void draw_status_vertical (int line)
     int off_rgb;
     int c;
 
-    if (auto_display_status_width > 0)
-        gfxvid_width = auto_display_status_width;
-    else if (mainMenu_displayHires)
-        gfxvid_width = var_GFXVIDINFO_WIDTH * 2;
-    else
-        gfxvid_width = var_GFXVIDINFO_WIDTH;
-
-    if (prSDLScreen != NULL) {
-        int row_pixels = (int)(prSDLScreen->pitch / GFXVIDINFO_PIXBYTES);
-        if (gfxvid_width > row_pixels)
-            gfxvid_width = row_pixels;
-    }
     if (gfxvid_width < TD_PADX + 24)
         gfxvid_width = TD_PADX + 24;
 

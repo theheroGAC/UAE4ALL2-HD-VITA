@@ -174,6 +174,7 @@ int mainMenu_autoEjectFloppy = 1;
 int mainMenu_midiSynth = 0;
 int mainMenu_pinballMode = 0;
 int mainMenu_vitaCpuProfile = 0;
+int mainMenu_vitaExpertMode = 0;
 int mainMenu_autoLoadRemap = 1;
 int mainMenu_rightStickAction = 0;
 char mainMenu_whdload_game[128] = "";
@@ -589,6 +590,7 @@ void SetDefaultMenuSettings(int general)
     mainMenu_midiSynth = 0;
     mainMenu_pinballMode = 0;
     mainMenu_vitaCpuProfile = 0;
+    mainMenu_vitaExpertMode = 0;
     mainMenu_autoLoadRemap = 1;
     mainMenu_rightStickAction = 0;
     mainMenu_whdload_game[0] = '\0';
@@ -1827,6 +1829,8 @@ int saveconfig(int general)
     fputs(buffer, f);
     snprintf(buffer, sizeof(buffer), "vitaCpuProfile=%d\n", mainMenu_vitaCpuProfile);
     fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "uiExpertMode=%d\n", mainMenu_vitaExpertMode);
+    fputs(buffer, f);
     snprintf(buffer, sizeof(buffer), "autoLoadRemap=%d\n", mainMenu_autoLoadRemap);
     fputs(buffer, f);
     snprintf(buffer, sizeof(buffer), "rightStickAction=%d\n", mainMenu_rightStickAction);
@@ -2192,6 +2196,8 @@ void loadconfig(int general)
                 mainMenu_pinballMode = ival ? 1 : 0;
             } else if (strcmp(key, "vitaCpuProfile") == 0) {
                 mainMenu_vitaCpuProfile = ival;
+            } else if (strcmp(key, "uiExpertMode") == 0) {
+                mainMenu_vitaExpertMode = ival ? 1 : 0;
             } else if (strcmp(key, "autoLoadRemap") == 0) {
                 mainMenu_autoLoadRemap = ival ? 1 : 0;
             } else if (strcmp(key, "rightStickAction") == 0) {
@@ -2209,7 +2215,7 @@ void loadconfig(int general)
         sound_rate = DEFAULT_SOUND_FREQ;
         if (mainMenu_shader > 3 || mainMenu_shader < 0) mainMenu_shader = 1;
 #elif defined(__PSP2__)
-        if (mainMenu_shader > 6 || mainMenu_shader < 0) mainMenu_shader = 1;
+        if (mainMenu_shader > 9 || mainMenu_shader < 0) mainMenu_shader = 1;
         if (!disk_sound_volume_configured && mainMenu_diskSoundVolume == 100)
             mainMenu_diskSoundVolume = 35;
         if (mainMenu_diskSoundVolume < 0) mainMenu_diskSoundVolume = 0;
@@ -2218,6 +2224,7 @@ void loadconfig(int general)
         midi_synth_set_enabled(mainMenu_midiSynth);
         if (mainMenu_vitaCpuProfile < 0 || mainMenu_vitaCpuProfile > 1)
             mainMenu_vitaCpuProfile = 0;
+    mainMenu_vitaExpertMode = 0;
         if (mainMenu_rightStickAction < 0 || mainMenu_rightStickAction > 2)
             mainMenu_rightStickAction = 0;
         if (has_cd_key) {

@@ -4,6 +4,7 @@
 #include "menu_config.h"
 #include "auto_display.h"
 #include <arm_neon.h>
+#include <math.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -29,6 +30,10 @@ static uint8x8_t s_chunk_m1[120];
 static int s_lut_sh = -1;
 static int s_lut_dh = -1;
 static uint16_t s_sy_lut[544];
+static int s_bezel_dw = -1;
+static int s_bezel_dh = -1;
+static uint16_t s_bezel_inset[544];
+static uint8_t s_top_arch[960];
 
 SDL_Surface *vita_filters_ensure_emu_surface(int w, int h, SDL_PixelFormat *fmt)
 {
@@ -84,9 +89,15 @@ void vita_filters_release_emu_surface(void)
     s_lut_sh = -1;
 }
 
+int vita_filters_is_native_grid(void)
+{
+    return ((mainMenu_shader >= 3 && mainMenu_shader <= 5) ||
+            (mainMenu_shader >= 7 && mainMenu_shader <= 9)) ? 1 : 0;
+}
+
 int vita_filters_is_active(void)
 {
-    return (mainMenu_shader >= 2 && mainMenu_shader <= 6 &&
+    return ((mainMenu_shader == 2 || mainMenu_shader == 6 || vita_filters_is_native_grid()) &&
             s_emu_surface != NULL && prSDLScreen != NULL) ? 1 : 0;
 }
 
@@ -101,10 +112,18 @@ void vita_filters_reset_clear(void)
 
 static void vita_filters_get_active_rect(int *rw, int *rh, int *hires)
 {
-    if (displayAutoMode && autoDisplayRect.valid && autoDisplayRect.width > 0 && autoDisplayRect.height > 0) {
-        *rw = autoDisplayRect.width;
-        *rh = autoDisplayRect.height;
-        *hires = autoDisplayRect.hires ? 1 : 0;
+    if (displayAutoMode) {
+        if (autoDisplayRect.valid && autoDisplayRect.width > 0 && autoDisplayRect.height > 0) {
+            *rw = autoDisplayRect.width;
+            *rh = autoDisplayRect.height;
+            *hires = autoDisplayRect.hires ? 1 : 0;
+        } else {
+            int max_w = s_emu_surface ? s_emu_surface->w : 320;
+            int max_h = s_emu_surface ? s_emu_surface->h : 256;
+            *rw = (max_w >= 320) ? 320 : max_w;
+            *rh = (max_h >= 256) ? 256 : max_h;
+            *hires = 0;
+        }
     } else {
         *rw = visibleAreaWidth;
         *rh = mainMenu_displayedLines;
@@ -185,7 +204,7 @@ void vita_filters_get_output_size_for_rect(int rw, int rh, int hires, int *ow, i
         return;
     }
 
-    if (mainMenu_shader >= 3 && mainMenu_shader <= 5) {
+    if (vita_filters_is_native_grid()) {
         int dw = 0, dh = 0;
         vita_filters_compute_native_size(rw, rh, &dw, &dh);
         if (ow) *ow = dw;
@@ -224,6 +243,11 @@ static inline uint16_t rgb565_scale_50(uint16_t p)
 static inline uint16_t rgb565_avg50(uint16_t a, uint16_t b)
 {
     return (uint16_t)((a & b) + (((a ^ b) & 0xF7DEU) >> 1));
+}
+
+static inline uint16_t rgb565_scale_75(uint16_t p)
+{
+    return (uint16_t)(p - rgb565_scale_25(p));
 }
 
 static void ensure_sx_lut(int sw, int dw)
@@ -293,10 +317,62 @@ static void ensure_sy_lut(int sh, int dh)
     s_lut_dh = dh;
 }
 
+static inline uint16x8_t neon_scale_25(uint16x8_t p, uint16x8_t m25)
+{
+    return vshrq_n_u16(vandq_u16(p, m25), 2);
+}
+
 static inline uint16x8_t neon_scale_37(uint16x8_t p, uint16x8_t m25, uint16x8_t m12)
 {
-    return vaddq_u16(vshrq_n_u16(vandq_u16(p, m25), 2),
+    return vaddq_u16(neon_scale_25(p, m25),
                      vshrq_n_u16(vandq_u16(p, m12), 3));
+}
+
+static inline uint16x8_t neon_scale_50(uint16x8_t p, uint16x8_t m50)
+{
+    return vshrq_n_u16(vandq_u16(p, m50), 1);
+}
+
+static inline uint16x8_t neon_scale_75(uint16x8_t p, uint16x8_t m25)
+{
+    return vsubq_u16(p, neon_scale_25(p, m25));
+}
+
+static inline uint16x8_t neon_avg50(uint16x8_t a, uint16x8_t b, uint16x8_t m50)
+{
+    return vaddq_u16(vandq_u16(a, b),
+                     vshrq_n_u16(vandq_u16(veorq_u16(a, b), m50), 1));
+}
+
+static void neon_build_hblur_row(const uint16_t *base, uint16_t *out, int dw, int tap)
+{
+    if (dw <= 0)
+        return;
+    if (dw > 960)
+        dw = 960;
+    if (tap < 1)
+        tap = 1;
+    if (tap > 2)
+        tap = 2;
+
+    uint16_t pad[964] __attribute__((aligned(16)));
+    for (int i = 0; i < tap; i++)
+        pad[i] = base[0];
+    memcpy(pad + tap, base, (size_t)dw * 2);
+    uint16_t last = base[dw - 1];
+    for (int i = 0; i < tap; i++)
+        pad[tap + dw + i] = last;
+
+    const uint16x8_t m50 = vdupq_n_u16(0xF7DEU);
+    int x = 0;
+    for (; x + 8 <= dw; x += 8) {
+        uint16x8_t l = vld1q_u16(pad + x);
+        uint16x8_t c = vld1q_u16(pad + x + tap);
+        uint16x8_t r = vld1q_u16(pad + x + tap * 2);
+        vst1q_u16(out + x, neon_avg50(c, neon_avg50(l, r, m50), m50));
+    }
+    for (; x < dw; x++)
+        out[x] = rgb565_avg50(pad[x + tap], rgb565_avg50(pad[x], pad[x + tap * 2]));
 }
 
 static inline const uint16_t *prepare_base_row(const uint16_t *srow, uint16_t *scratch, int sw, int dw)
@@ -384,16 +460,106 @@ static void render_sharp_bilinear(const uint16_t *src, int spitch, int sw, int s
     }
 }
 
+static void ensure_crt_bezel_lut(int dw, int dh)
+{
+    if (s_bezel_dw == dw && s_bezel_dh == dh)
+        return;
+    if (dw > 960) dw = 960;
+    if (dh > 544) dh = 544;
+    int max_inset = dw / 8;
+    int r = dh / 12;
+    if (r < 8) r = 8;
+    if (r > max_inset) r = max_inset;
+    for (int y = 0; y < dh; y++) {
+        float ny = (2.0f * ((float)y + 0.5f) / (float)dh) - 1.0f;
+        int barrel = (int)(6.0f * ny * ny + 0.5f);
+        int corner = 0;
+        if (y < r) {
+            int dy = r - y;
+            corner = r - (int)(sqrtf((float)(r * r - dy * dy)) + 0.5f);
+        } else if (y >= dh - r) {
+            int dy = y - (dh - 1 - r);
+            corner = r - (int)(sqrtf((float)(r * r - dy * dy)) + 0.5f);
+        }
+        int inset = barrel + corner;
+        if (inset > max_inset)
+            inset = max_inset;
+        s_bezel_inset[y] = (uint16_t)inset;
+    }
+    for (int x = 0; x < dw; x++) {
+        float nx = (2.0f * ((float)x + 0.5f) / (float)dw) - 1.0f;
+        int arch = (int)(5.0f * nx * nx + 0.5f);
+        s_top_arch[x] = (uint8_t)arch;
+    }
+    s_bezel_dw = dw;
+    s_bezel_dh = dh;
+}
+
+static void neon_build_scale50_row(const uint16_t *src_row, uint16_t *dst_row, int dw, uint16x8_t m50)
+{
+    int k = 0;
+    for (; k + 16 <= dw; k += 16) {
+        uint16x8_t p0 = vld1q_u16(src_row + k);
+        uint16x8_t p1 = vld1q_u16(src_row + k + 8);
+        vst1q_u16(dst_row + k, neon_scale_50(p0, m50));
+        vst1q_u16(dst_row + k + 8, neon_scale_50(p1, m50));
+    }
+    for (; k + 8 <= dw; k += 8) {
+        uint16x8_t p0 = vld1q_u16(src_row + k);
+        vst1q_u16(dst_row + k, neon_scale_50(p0, m50));
+    }
+    for (; k < dw; k++)
+        dst_row[k] = rgb565_scale_50(src_row[k]);
+}
+
+static void copy_curved_crt_row(uint16_t *drow, const uint16_t *srow, int dw, int y, int dh)
+{
+    int inset = (int)s_bezel_inset[y];
+    int span = dw - inset * 2;
+    if (span <= 0) {
+        memset(drow, 0, (size_t)dw * 2);
+        return;
+    }
+    if (inset > 0) {
+        memset(drow, 0, (size_t)inset * 2);
+        memset(drow + dw - inset, 0, (size_t)inset * 2);
+    }
+    memcpy(drow + inset, srow + inset, (size_t)span * 2);
+    if (span >= 8) {
+        int l = inset;
+        int r = dw - inset - 1;
+        drow[l] = rgb565_scale_50(drow[l]);
+        drow[r] = rgb565_scale_50(drow[r]);
+        drow[l + 1] = rgb565_scale_75(drow[l + 1]);
+        drow[r - 1] = rgb565_scale_75(drow[r - 1]);
+    }
+    if (y < 7 || y >= dh - 7) {
+        int dist_edge = (y < 7) ? y : (dh - 1 - y);
+        for (int x = inset; x < dw - inset; x++) {
+            int req = (int)s_top_arch[x] + 1;
+            if (dist_edge < req)
+                drow[x] = 0;
+            else if (dist_edge == req)
+                drow[x] = rgb565_scale_50(drow[x]);
+            else if (dist_edge == req + 1)
+                drow[x] = rgb565_scale_75(drow[x]);
+        }
+    }
+}
+
 static void render_native_scanlines(const uint16_t *src, int spitch, int sw, int sh,
                                     uint16_t *dst, int dpitch, int dw, int dh)
 {
     if (dw > 960) dw = 960;
     if (dh > 544) dh = 544;
     uint16_t base_buf[960] __attribute__((aligned(16)));
+    uint16_t row_odd[960] __attribute__((aligned(16)));
     const uint16x8_t m50 = vdupq_n_u16(0xF7DEU);
     ensure_sx_lut(sw, dw);
     ensure_sy_lut(sh, dh);
+    ensure_crt_bezel_lut(dw, dh);
     int base_sy = -1;
+    int odd_sy = -1;
     const uint16_t *base = base_buf;
 
     for (int y = 0; y < dh; y++) {
@@ -401,25 +567,18 @@ static void render_native_scanlines(const uint16_t *src, int spitch, int sw, int
         if (sy != base_sy) {
             base = prepare_base_row(src + (size_t)sy * spitch, base_buf, sw, dw);
             base_sy = sy;
+            odd_sy = -1;
+        }
+        const uint16_t *out_row = base;
+        if (y & 1) {
+            if (odd_sy != sy) {
+                neon_build_scale50_row(base, row_odd, dw, m50);
+                odd_sy = sy;
+            }
+            out_row = row_odd;
         }
         uint16_t *drow = dst + (size_t)y * dpitch;
-        if (y & 1) {
-            int k = 0;
-            for (; k + 16 <= dw; k += 16) {
-                uint16x8_t p0 = vld1q_u16(base + k);
-                uint16x8_t p1 = vld1q_u16(base + k + 8);
-                vst1q_u16(drow + k, vshrq_n_u16(vandq_u16(p0, m50), 1));
-                vst1q_u16(drow + k + 8, vshrq_n_u16(vandq_u16(p1, m50), 1));
-            }
-            for (; k + 8 <= dw; k += 8) {
-                uint16x8_t p0 = vld1q_u16(base + k);
-                vst1q_u16(drow + k, vshrq_n_u16(vandq_u16(p0, m50), 1));
-            }
-            for (; k < dw; k++)
-                drow[k] = rgb565_scale_50(base[k]);
-        } else {
-            memcpy(drow, base, (size_t)dw * 2);
-        }
+        copy_curved_crt_row(drow, out_row, dw, y, dh);
     }
 }
 
@@ -430,6 +589,7 @@ static void render_native_aperture(const uint16_t *src, int spitch, int sw, int 
     if (dh > 544) dh = 544;
     uint16_t base_buf[960] __attribute__((aligned(16)));
     uint16_t row_even[960] __attribute__((aligned(16)));
+    uint16_t row_odd[960] __attribute__((aligned(16)));
     const uint16x8_t m25 = vdupq_n_u16(0xE79CU);
     const uint16x8_t m12 = vdupq_n_u16(0xC718U);
     const uint16x8_t m50 = vdupq_n_u16(0xF7DEU);
@@ -441,7 +601,9 @@ static void render_native_aperture(const uint16_t *src, int spitch, int sw, int 
     const uint16x8_t mnB = vdupq_n_u16(0xFFE0U);
     ensure_sx_lut(sw, dw);
     ensure_sy_lut(sh, dh);
+    ensure_crt_bezel_lut(dw, dh);
     int even_sy = -1;
+    int odd_sy = -1;
 
     for (int y = 0; y < dh; y++) {
         int sy = s_sy_lut[y];
@@ -482,25 +644,18 @@ static void render_native_aperture(const uint16_t *src, int spitch, int sw, int 
                 row_even[x] = (uint16_t)((p1 & 0x07E0U) | (d1 & 0xF81FU));
             }
             even_sy = sy;
+            odd_sy = -1;
+        }
+        const uint16_t *out_row = row_even;
+        if (y & 1) {
+            if (odd_sy != sy) {
+                neon_build_scale50_row(row_even, row_odd, dw, m50);
+                odd_sy = sy;
+            }
+            out_row = row_odd;
         }
         uint16_t *drow = dst + (size_t)y * dpitch;
-        if (y & 1) {
-            int k = 0;
-            for (; k + 16 <= dw; k += 16) {
-                uint16x8_t p0 = vld1q_u16(row_even + k);
-                uint16x8_t p1 = vld1q_u16(row_even + k + 8);
-                vst1q_u16(drow + k, vshrq_n_u16(vandq_u16(p0, m50), 1));
-                vst1q_u16(drow + k + 8, vshrq_n_u16(vandq_u16(p1, m50), 1));
-            }
-            for (; k + 8 <= dw; k += 8) {
-                uint16x8_t p0 = vld1q_u16(row_even + k);
-                vst1q_u16(drow + k, vshrq_n_u16(vandq_u16(p0, m50), 1));
-            }
-            for (; k < dw; k++)
-                drow[k] = rgb565_scale_50(row_even[k]);
-        } else {
-            memcpy(drow, row_even, (size_t)dw * 2);
-        }
+        copy_curved_crt_row(drow, out_row, dw, y, dh);
     }
 }
 
@@ -572,6 +727,75 @@ static void render_native_lcd_grid(const uint16_t *src, int spitch, int sw, int 
             }
             memcpy(drow, row_cell, (size_t)dw * 2);
         }
+        if (++ym3 == 3)
+            ym3 = 0;
+    }
+}
+
+static void render_native_crt_mode(const uint16_t *src, int spitch, int sw, int sh,
+                                   uint16_t *dst, int dpitch, int dw, int dh, int mode)
+{
+    if (dw > 960) dw = 960;
+    if (dh > 544) dh = 544;
+    uint16_t base_buf[960] __attribute__((aligned(16)));
+    uint16_t row_even[960] __attribute__((aligned(16)));
+    uint16_t row_odd[960] __attribute__((aligned(16)));
+    const uint16x8_t m12 = vdupq_n_u16(0xC718U);
+    const uint16x8_t m25 = vdupq_n_u16(0xE79CU);
+    const uint16x8_t m50 = vdupq_n_u16(0xF7DEU);
+    ensure_sx_lut(sw, dw);
+    ensure_sy_lut(sh, dh);
+    ensure_crt_bezel_lut(dw, dh);
+    int even_sy = -1;
+    int odd_sy = -1;
+    int ym3 = 0;
+
+    for (int y = 0; y < dh; y++) {
+        int sy = s_sy_lut[y];
+        if (sy != even_sy) {
+            const uint16_t *base = prepare_base_row(src + (size_t)sy * spitch, base_buf, sw, dw);
+            if (mode == 9) {
+                neon_build_hblur_row(base, row_even, dw, 2);
+            } else {
+                uint16_t soft_buf[960] __attribute__((aligned(16)));
+                neon_build_hblur_row(base, soft_buf, dw, 1);
+                int x = 0;
+                for (; x + 8 <= dw; x += 8) {
+                    uint16x8_t b = vld1q_u16(base + x);
+                    uint16x8_t s = vld1q_u16(soft_buf + x);
+                    vst1q_u16(row_even + x, neon_avg50(b, s, m50));
+                }
+                for (; x < dw; x++)
+                    row_even[x] = rgb565_avg50(base[x], soft_buf[x]);
+            }
+            even_sy = sy;
+            odd_sy = -1;
+        }
+        bool is_gap = (mode == 7) ? ((y & 2) != 0) : ((mode == 8) ? (ym3 == 2) : ((y & 1) != 0));
+        const uint16_t *out_row = row_even;
+        if (is_gap) {
+            if (odd_sy != sy) {
+                if (mode == 7) {
+                    int k = 0;
+                    for (; k + 8 <= dw; k += 8)
+                        vst1q_u16(row_odd + k, neon_scale_37(vld1q_u16(row_even + k), m25, m12));
+                    for (; k < dw; k++)
+                        row_odd[k] = rgb565_scale_37(row_even[k]);
+                } else if (mode == 8) {
+                    int k = 0;
+                    for (; k + 8 <= dw; k += 8)
+                        vst1q_u16(row_odd + k, neon_scale_25(vld1q_u16(row_even + k), m25));
+                    for (; k < dw; k++)
+                        row_odd[k] = rgb565_scale_25(row_even[k]);
+                } else {
+                    neon_build_scale50_row(row_even, row_odd, dw, m50);
+                }
+                odd_sy = sy;
+            }
+            out_row = row_odd;
+        }
+        uint16_t *drow = dst + (size_t)y * dpitch;
+        copy_curved_crt_row(drow, out_row, dw, y, dh);
         if (++ym3 == 3)
             ym3 = 0;
     }
@@ -739,7 +963,7 @@ void vita_filters_present(void)
     uint16_t *dst_ptr = (uint16_t *)prSDLScreen->pixels;
     int dpitch = prSDLScreen->pitch >> 1;
 
-    if (mainMenu_shader >= 3 && mainMenu_shader <= 5) {
+    if (vita_filters_is_native_grid()) {
         int dw = 0, dh = 0;
         vita_filters_compute_native_size(rw, rh, &dw, &dh);
         int max_w = prSDLScreen->w < 960 ? prSDLScreen->w : 960;
@@ -754,8 +978,10 @@ void vita_filters_present(void)
             render_native_scanlines(src_ptr, spitch, sw, sh, native_dst, dpitch, dw, dh);
         else if (mainMenu_shader == 4)
             render_native_aperture(src_ptr, spitch, sw, sh, native_dst, dpitch, dw, dh);
-        else
+        else if (mainMenu_shader == 5)
             render_native_lcd_grid(src_ptr, spitch, sw, sh, native_dst, dpitch, dw, dh);
+        else
+            render_native_crt_mode(src_ptr, spitch, sw, sh, native_dst, dpitch, dw, dh, mainMenu_shader);
         return;
     }
 

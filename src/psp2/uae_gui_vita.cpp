@@ -220,9 +220,66 @@ static const char *s_tab_names[VITA_TAB_COUNT] = {
     "Sys"
 };
 
+static const VitaGuiTab s_all_tabs[VITA_TAB_COUNT] = {
+    VITA_TAB_LIBRARY,
+    VITA_TAB_FLOPPY,
+    VITA_TAB_HARD_DISK,
+    VITA_TAB_WHDLOAD,
+    VITA_TAB_PRESETS,
+    VITA_TAB_HARDWARE,
+    VITA_TAB_CD32,
+    VITA_TAB_DISPLAY,
+    VITA_TAB_CONTROLS,
+    VITA_TAB_SAVESTATES,
+    VITA_TAB_SYSTEM
+};
+
+static const VitaGuiTab s_simple_tabs[5] = {
+    VITA_TAB_LIBRARY,
+    VITA_TAB_DISPLAY,
+    VITA_TAB_CONTROLS,
+    VITA_TAB_SAVESTATES,
+    VITA_TAB_SYSTEM
+};
+
+static const char *s_simple_tab_names[5] = {
+    "Library",
+    "Display",
+    "Controls",
+    "Savestates",
+    "System"
+};
+
+static const VitaGuiTab *vita_get_visible_tabs(int *count)
+{
+    if (mainMenu_vitaExpertMode) {
+        if (count) *count = VITA_TAB_COUNT;
+        return s_all_tabs;
+    }
+    if (count) *count = 5;
+    return s_simple_tabs;
+}
+
+static int vita_find_visible_tab_index(VitaGuiTab tab, const VitaGuiTab *tabs, int count)
+{
+    for (int i = 0; i < count; i++) {
+        if (tabs[i] == tab)
+            return i;
+    }
+    return 0;
+}
+
+static const char *vita_visible_tab_label(VitaGuiTab tab, int vis_idx)
+{
+    if (!mainMenu_vitaExpertMode && vis_idx >= 0 && vis_idx < 5)
+        return s_simple_tab_names[vis_idx];
+    return s_tab_names[tab];
+}
+
 int vita_gui_init(void)
 {
     write_log("[VITA] vita_gui_init: entry\n");
+    vita_ui_mode_load();
     SDL_VITA_SetScreenTextureShader(-1, 0, NULL);
     if (s_gui_initialized && prSDLScreen != NULL && prSDLScreen->w == VITA_SCREEN_W && prSDLScreen->h == VITA_SCREEN_H)
         return 0;
@@ -1173,23 +1230,27 @@ void vita_draw_header(const char *title, VitaGuiTab current_tab, const VitaSyste
 
 void vita_draw_tab_bar(VitaGuiTab current_tab, float y)
 {
-    float tab_w = (float)VITA_SCREEN_W / (float)VITA_TAB_COUNT;
+    int vis_count = 0;
+    const VitaGuiTab *vis_tabs = vita_get_visible_tabs(&vis_count);
+    float tab_w = (float)VITA_SCREEN_W / (float)vis_count;
     SDL_Rect bar_r = { 0, (Sint16)y, VITA_SCREEN_W, 36 };
     SDL_FillRect(prSDLScreen, &bar_r, to_sdl_color(RGBA8(18, 22, 32, 255)));
 
-    for (int i = 0; i < VITA_TAB_COUNT; i++) {
+    for (int i = 0; i < vis_count; i++) {
+        VitaGuiTab tab = vis_tabs[i];
+        const char *label = vita_visible_tab_label(tab, i);
         float tx = (float)i * tab_w;
-        bool active = (i == (int)current_tab);
+        bool active = (tab == current_tab);
 
         float tab_scale = active ? 0.90f : 0.85f;
-        while (tab_scale > 0.60f && vita_get_text_width(tab_scale, s_tab_names[i]) > (int)(tab_w - 10.0f))
+        while (tab_scale > 0.60f && vita_get_text_width(tab_scale, label) > (int)(tab_w - 10.0f))
             tab_scale -= 0.02f;
 
         if (active) {
             vita_draw_rounded_rect(tx + 4.0f, y + 4.0f, tab_w - 8.0f, 28.0f, 5.0f, VITA_COLOR_AMIGA_RED);
-            vita_draw_text_centered(tx + (tab_w * 0.5f), y + 7.0f, VITA_COLOR_TEXT_WHITE, tab_scale, s_tab_names[i]);
+            vita_draw_text_centered(tx + (tab_w * 0.5f), y + 7.0f, VITA_COLOR_TEXT_WHITE, tab_scale, label);
         } else {
-            vita_draw_text_centered(tx + (tab_w * 0.5f), y + 7.0f, VITA_COLOR_TEXT_MUTED, tab_scale, s_tab_names[i]);
+            vita_draw_text_centered(tx + (tab_w * 0.5f), y + 7.0f, VITA_COLOR_TEXT_MUTED, tab_scale, label);
         }
     }
 }
@@ -1517,7 +1578,7 @@ void vita_show_about_box(void)
 {
     static const CreditLine credits[] = {
         { "UAE4ALL2 HD Vita", CR_TITLE },
-        { "Version 1.17 - Amiga Emulator for PS Vita", CR_SUBTITLE },
+        { "Version 1.18 - Amiga Emulator for PS Vita", CR_SUBTITLE },
         { "", CR_EMPTY },
         { "A high-definition port of the classic UAE4ALL Amiga emulator,", CR_TEXT },
         { "now with WHDLoad, HDF, IPF and CD32 support on the Vita.", CR_TEXT },
@@ -1553,6 +1614,13 @@ void vita_show_about_box(void)
         { "CrashMidnick - French virtual keyboard", CR_TEXT },
         { "Xerpi & frangarCJ - Vita2D and shader library", CR_TEXT },
         { "The VitaSDK Team and all beta testers", CR_TEXT },
+        { "", CR_EMPTY },
+        { "=====  Display & CRT Shaders  =====", CR_SECTION },
+        { "Timothy Lottes - CRT Lottes scanlines & shadow mask design", CR_TEXT },
+        { "Hyllian (Sergio Moreira) - CRT Hyllian shader design", CR_TEXT },
+        { "Andrea Mazzoleni - Scale2x (AdvanceMAME) algorithm", CR_TEXT },
+        { "Gigaherz & libretro - LCD3x, Aperture Grille & CRT presets", CR_TEXT },
+        { "rsn8887 & Cpasjuste - Sharp Bilinear & Vita shader integration", CR_TEXT },
         { "", CR_EMPTY },
         { "Thank you for playing!", CR_RED },
     };
@@ -1617,7 +1685,7 @@ void vita_show_about_box(void)
         rot_x += 0.045f;
         rot_y += 0.065f;
         vita_draw_boing_ball_3d(dx + 46.0f, dy + 40.0f, 24.0f, rot_x, rot_y);
-        vita_draw_text(dx + 92.0f, dy + 20.0f, VITA_COLOR_AMIGA_RED, 1.15f, "UAE4ALL2 HD Vita v1.17");
+        vita_draw_text(dx + 92.0f, dy + 20.0f, VITA_COLOR_AMIGA_RED, 1.15f, "UAE4ALL2 HD Vita v1.18");
         vita_draw_text(dx + 92.0f, dy + 44.0f, VITA_COLOR_AMIGA_ORANGE, 0.85f, "About & Credits - WHDLoad Edition");
 
         vita_draw_rounded_rect_outline(dx + 16.0f, dy + 76.0f, dw - 32.0f, 1.0f, 0.0f, 1.0f, VITA_COLOR_CARD_BORDER);
@@ -2969,7 +3037,7 @@ int vita_is_config_preserved(void)
 
 static int vita_start_action_impl(int force_restart)
 {
-    if (emulating && !force_restart && s_launch_media_override < 0) {
+    if (emulating && !force_restart && s_launch_media_override < 0 && !bReloadKickstart) {
         mainMenu_case = MAIN_MENU_CASE_RUN;
         return 1;
     }
@@ -2995,6 +3063,7 @@ static int vita_start_action_impl(int force_restart)
              uae4all_image_file2[0] != '\0' || uae4all_image_file3[0] != '\0')
         automatic_media = 0;
 
+    int from_cd32 = (kickstart == 6 || current_cd_image[0] != '\0' || cdrom_is_inserted);
     int eject_result = -1;
     if (automatic_media == 1 || automatic_media == 2) {
         eject_result = vita_confirm_eject_for_hard_disk_launch();
@@ -3019,12 +3088,17 @@ static int vita_start_action_impl(int force_restart)
         cdrom_audio_stop();
     }
 
-    if (automatic_media >= 0 && media_prepared && !s_config_preserved) {
+    int need_hd_profile = (automatic_media == 1 || automatic_media == 2) &&
+                          (from_cd32 || (kickstart >= 2 && (mainMenu_fastMemory == 0 || changed_prefs.fastmem_size == 0)));
+
+    if (automatic_media >= 0 && (media_prepared || need_hd_profile) && (!s_config_preserved || need_hd_profile)) {
         if (automatic_media == 0)
             media_reboot = vita_prepare_floppy_media(!emulating);
         else {
+            int prev_ks = kickstart;
+            int prev_fast = changed_prefs.fastmem_size;
             vita_apply_media_preset(automatic_media);
-            if (eject_result != 3)
+            if (eject_result != 3 || kickstart != prev_ks || changed_prefs.fastmem_size != prev_fast || currprefs.fastmem_size != changed_prefs.fastmem_size)
                 media_reboot = 1;
         }
     } else if (automatic_media == 3 && kickstart != 6 && !s_config_preserved) {
@@ -3074,9 +3148,9 @@ static int vita_start_action_impl(int force_restart)
             return 0;
     }
 
-    if (eject_result == 3)
+    if (eject_result == 3 && !media_reboot)
         bReloadKickstart = 0;
-    else if ((media_prepared && emulating && media_reboot) || force_restart)
+    else if ((media_prepared && emulating && media_reboot) || media_reboot || force_restart)
         bReloadKickstart = 1;
 
     vita_remap_apply_for_active_game();
@@ -3154,18 +3228,25 @@ int run_mainMenu_vita(void)
         }
         vita_gui_update_system_info(&sysinfo);
 
+        int vis_count = 0;
+        const VitaGuiTab *vis_tabs = vita_get_visible_tabs(&vis_count);
+        int cur_tab_idx = vita_find_visible_tab_index(s_active_tab, vis_tabs, vis_count);
+        s_active_tab = vis_tabs[cur_tab_idx];
+
         if (input.pressed & SCE_CTRL_LTRIGGER) {
-            s_active_tab = (VitaGuiTab)((s_active_tab + VITA_TAB_COUNT - 1) % VITA_TAB_COUNT);
+            cur_tab_idx = (cur_tab_idx + vis_count - 1) % vis_count;
+            s_active_tab = vis_tabs[cur_tab_idx];
         }
         if (input.pressed & SCE_CTRL_RTRIGGER) {
-            s_active_tab = (VitaGuiTab)((s_active_tab + 1) % VITA_TAB_COUNT);
+            cur_tab_idx = (cur_tab_idx + 1) % vis_count;
+            s_active_tab = vis_tabs[cur_tab_idx];
         }
 
         if (input.touch_tap && input.touch_y >= 48 && input.touch_y <= 84) {
-            float tab_w = (float)VITA_SCREEN_W / (float)VITA_TAB_COUNT;
+            float tab_w = (float)VITA_SCREEN_W / (float)vis_count;
             int touched_tab = (int)(input.touch_x / tab_w);
-            if (touched_tab >= 0 && touched_tab < VITA_TAB_COUNT) {
-                s_active_tab = (VitaGuiTab)touched_tab;
+            if (touched_tab >= 0 && touched_tab < vis_count) {
+                s_active_tab = vis_tabs[touched_tab];
             }
         }
 		if (input.pressed & SCE_CTRL_START) {

@@ -27,6 +27,8 @@ static char s_lib_roots[VITA_LIBRARY_MAX_ROOTS][VITA_LIBRARY_PATH_LEN];
 static unsigned long s_lib_sig_mtime[VITA_LIBRARY_MAX_ROOTS];
 static int s_lib_sig_ready = 0;
 static int s_lib_root_count = 0;
+#include "menu_config.h"
+
 extern int mainMenu_libraryAutoScan;
 static volatile int s_lib_abort = 0;
 static int s_lib_last_aborted = 0;
@@ -961,24 +963,42 @@ int vita_library_check_stale(void)
     return 0;
 }
 
-void vita_library_autoscan_save(void)
+static void conf_flag_save(const char *path, int val)
 {
     FILE *f;
     mkdir("ux0:/data/uae4all", 0777);
     mkdir("ux0:/data/uae4all/conf", 0777);
-    f = fopen("ux0:/data/uae4all/conf/library_autoscan.cfg", "wb");
+    f = fopen(path, "wb");
     if (!f) return;
-    fprintf(f, "%d\n", mainMenu_libraryAutoScan);
+    fprintf(f, "%d\n", val ? 1 : 0);
     fclose(f);
+}
+
+static void conf_flag_load(const char *path, int *target)
+{
+    FILE *f = fopen(path, "rb");
+    int v = 0;
+    if (!f) return;
+    if (fscanf(f, "%d", &v) == 1)
+        *target = (v == 0) ? 0 : 1;
+    fclose(f);
+}
+
+void vita_library_autoscan_save(void)
+{
+    conf_flag_save("ux0:/data/uae4all/conf/library_autoscan.cfg", mainMenu_libraryAutoScan);
 }
 void vita_library_autoscan_load(void)
 {
-    FILE *f = fopen("ux0:/data/uae4all/conf/library_autoscan.cfg", "rb");
-    int v = 1;
-    if (!f) return;
-    if (fscanf(f, "%d", &v) == 1)
-        mainMenu_libraryAutoScan = (v == 0) ? 0 : 1;
-    fclose(f);
+    conf_flag_load("ux0:/data/uae4all/conf/library_autoscan.cfg", &mainMenu_libraryAutoScan);
+}
+void vita_ui_mode_save(void)
+{
+    conf_flag_save("ux0:/data/uae4all/conf/ui_mode.cfg", mainMenu_vitaExpertMode);
+}
+void vita_ui_mode_load(void)
+{
+    conf_flag_load("ux0:/data/uae4all/conf/ui_mode.cfg", &mainMenu_vitaExpertMode);
 }
 int vita_library_preload(void)
 {
@@ -986,6 +1006,7 @@ int vita_library_preload(void)
         return s_lib_count;
 
     vita_library_autoscan_load();
+    vita_ui_mode_load();
     s_lib_loaded = 1;
     s_lib_stale = 1;
     lib_build_roots();

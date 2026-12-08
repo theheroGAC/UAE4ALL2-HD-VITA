@@ -241,13 +241,16 @@ void update_onscreen() {
 #if defined(__PSP2__)
 #include "vita_filters.h"
 #include <psp2/power.h>
-static const int vita_shader_order[] = {0, 1, 2, 3, 4, 5, 6};
+static const int vita_shader_order[] = {0, 1, 2, 7, 8, 3, 4, 9, 5, 6};
 static const char *vita_shader_labels[] = {
     "Point (Crisp)",
     "Bilinear (Smooth)",
     "Sharp Bilinear",
-    "CRT Scanlines (50%)",
-    "CRT Aperture Grille",
+    "CRT Lottes (Curved)",
+    "CRT Hyllian (Curved)",
+    "CRT Scanlines (Curved)",
+    "CRT Aperture (Curved)",
+    "Composite TV (Curved)",
     "LCD3x Handheld",
     "Scale2x Smooth"
 };
@@ -405,7 +408,7 @@ void vita_get_display_geometry(int *x, int *y, float *sw, float *sh) {
       vita_filters_get_output_size_for_rect(rect.width, rect.height, rect.hires, &ow, &oh);
       if (ow < 1) ow = 1;
       if (oh < 1) oh = 1;
-      if (mainMenu_shader >= 3 && mainMenu_shader <= 5) {
+      if (vita_filters_is_native_grid()) {
         if (x) *x = (960 - prSDLScreen->w) / 2;
         if (y) *y = (544 - prSDLScreen->h) / 2;
         if (sw) *sw = (float)prSDLScreen->w;
@@ -522,8 +525,8 @@ void update_display() {
     emu_h = mainMenu_displayedLines;
   }
 
-  bool is_native_grid = (mainMenu_shader >= 3 && mainMenu_shader <= 5);
-  bool use_soft_filter = (mainMenu_shader >= 2 && mainMenu_shader <= 6);
+  bool is_native_grid = (vita_filters_is_native_grid() != 0);
+  bool use_soft_filter = (mainMenu_shader == 2 || mainMenu_shader == 6 || is_native_grid);
   if (use_soft_filter) {
     if (displayAutoMode) {
       emu_h = AUTO_DISPLAY_SURFACE_HEIGHT;
