@@ -175,6 +175,7 @@ int mainMenu_midiSynth = 0;
 int mainMenu_pinballMode = 0;
 int mainMenu_vitaCpuProfile = 0;
 int mainMenu_vitaExpertMode = 0;
+int mainMenu_vitaCrtCurvature = 1;
 int mainMenu_autoLoadRemap = 1;
 int mainMenu_rightStickAction = 0;
 char mainMenu_whdload_game[128] = "";
@@ -591,6 +592,7 @@ void SetDefaultMenuSettings(int general)
     mainMenu_pinballMode = 0;
     mainMenu_vitaCpuProfile = 0;
     mainMenu_vitaExpertMode = 0;
+    mainMenu_vitaCrtCurvature = 1;
     mainMenu_autoLoadRemap = 1;
     mainMenu_rightStickAction = 0;
     mainMenu_whdload_game[0] = '\0';
@@ -1831,6 +1833,8 @@ int saveconfig(int general)
     fputs(buffer, f);
     snprintf(buffer, sizeof(buffer), "uiExpertMode=%d\n", mainMenu_vitaExpertMode);
     fputs(buffer, f);
+    snprintf(buffer, sizeof(buffer), "crtCurvature=%d\n", mainMenu_vitaCrtCurvature);
+    fputs(buffer, f);
     snprintf(buffer, sizeof(buffer), "autoLoadRemap=%d\n", mainMenu_autoLoadRemap);
     fputs(buffer, f);
     snprintf(buffer, sizeof(buffer), "rightStickAction=%d\n", mainMenu_rightStickAction);
@@ -2198,6 +2202,8 @@ void loadconfig(int general)
                 mainMenu_vitaCpuProfile = ival;
             } else if (strcmp(key, "uiExpertMode") == 0) {
                 mainMenu_vitaExpertMode = ival ? 1 : 0;
+            } else if (strcmp(key, "crtCurvature") == 0) {
+                mainMenu_vitaCrtCurvature = ival ? 1 : 0;
             } else if (strcmp(key, "autoLoadRemap") == 0) {
                 mainMenu_autoLoadRemap = ival ? 1 : 0;
             } else if (strcmp(key, "rightStickAction") == 0) {
@@ -2225,6 +2231,7 @@ void loadconfig(int general)
         if (mainMenu_vitaCpuProfile < 0 || mainMenu_vitaCpuProfile > 1)
             mainMenu_vitaCpuProfile = 0;
     mainMenu_vitaExpertMode = 0;
+    mainMenu_vitaCrtCurvature = 1;
         if (mainMenu_rightStickAction < 0 || mainMenu_rightStickAction > 2)
             mainMenu_rightStickAction = 0;
         if (has_cd_key) {

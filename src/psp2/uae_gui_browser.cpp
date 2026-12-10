@@ -49,6 +49,7 @@ static bool s_conf_mode = false;
 static bool s_lha_mode = false;
 static bool s_state_mode = false;
 static bool s_rom_mode = false;
+static bool s_remap_mode = false;
 static SDL_Surface *s_cover_surf = NULL;
 static char s_cover_loaded_path[MAX_PATH_LEN] = "";
 
@@ -124,6 +125,14 @@ static bool is_supported_ext(const char *name)
     }
     if (s_conf_mode) {
         return (strcasecmp(ext, ".conf") == 0);
+    }
+    if (s_remap_mode) {
+        if (strcasecmp(ext, ".cfg") != 0) return false;
+        if (strcasecmp(name, "autoscan.cfg") == 0 ||
+            strcasecmp(name, "uimode.cfg") == 0 ||
+            strcasecmp(name, "crt_curvature.cfg") == 0)
+            return false;
+        return true;
     }
     if (s_lha_mode) {
         return (strcasecmp(ext, ".lha") == 0 || strcasecmp(ext, ".lzh") == 0);
@@ -310,6 +319,7 @@ int vita_gui_run_browser(char *out_path, const char *start_dir, int disk_drive_i
     s_state_mode = (disk_drive_idx == 10);
     s_lha_mode = (disk_drive_idx == 11);
     s_rom_mode = (disk_drive_idx == 12);
+    s_remap_mode = (disk_drive_idx == 13);
     detect_mounted_partitions();
     if (start_dir && strlen(start_dir) > 0) {
         SceUID test_d = sceIoDopen(start_dir);
@@ -487,6 +497,8 @@ int vita_gui_run_browser(char *out_path, const char *start_dir, int disk_drive_i
         char browser_title[128];
         if (s_conf_mode)
             snprintf(browser_title, sizeof(browser_title), "LOAD CONFIGURATION");
+        else if (s_remap_mode)
+            snprintf(browser_title, sizeof(browser_title), "SELECT KEY REMAP PROFILE");
         else if (s_state_mode)
             snprintf(browser_title, sizeof(browser_title), "IMPORT SAVESTATE");
         else if (s_lha_mode)

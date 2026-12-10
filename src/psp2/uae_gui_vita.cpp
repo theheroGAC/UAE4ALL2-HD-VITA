@@ -280,6 +280,7 @@ int vita_gui_init(void)
 {
     write_log("[VITA] vita_gui_init: entry\n");
     vita_ui_mode_load();
+    vita_crt_curvature_load();
     SDL_VITA_SetScreenTextureShader(-1, 0, NULL);
     if (s_gui_initialized && prSDLScreen != NULL && prSDLScreen->w == VITA_SCREEN_W && prSDLScreen->h == VITA_SCREEN_H)
         return 0;
@@ -1578,7 +1579,7 @@ void vita_show_about_box(void)
 {
     static const CreditLine credits[] = {
         { "UAE4ALL2 HD Vita", CR_TITLE },
-        { "Version 1.18 - Amiga Emulator for PS Vita", CR_SUBTITLE },
+        { "Version 1.19 - Amiga Emulator for PS Vita", CR_SUBTITLE },
         { "", CR_EMPTY },
         { "A high-definition port of the classic UAE4ALL Amiga emulator,", CR_TEXT },
         { "now with WHDLoad, HDF, IPF and CD32 support on the Vita.", CR_TEXT },
@@ -1685,7 +1686,7 @@ void vita_show_about_box(void)
         rot_x += 0.045f;
         rot_y += 0.065f;
         vita_draw_boing_ball_3d(dx + 46.0f, dy + 40.0f, 24.0f, rot_x, rot_y);
-        vita_draw_text(dx + 92.0f, dy + 20.0f, VITA_COLOR_AMIGA_RED, 1.15f, "UAE4ALL2 HD Vita v1.18");
+        vita_draw_text(dx + 92.0f, dy + 20.0f, VITA_COLOR_AMIGA_RED, 1.15f, "UAE4ALL2 HD Vita v1.19");
         vita_draw_text(dx + 92.0f, dy + 44.0f, VITA_COLOR_AMIGA_ORANGE, 0.85f, "About & Credits - WHDLoad Edition");
 
         vita_draw_rounded_rect_outline(dx + 16.0f, dy + 76.0f, dw - 32.0f, 1.0f, 0.0f, 1.0f, VITA_COLOR_CARD_BORDER);
@@ -2751,6 +2752,8 @@ int run_overlay_vita(void)
     extern char *screenshot_filename;
     extern int vkbd_mode;
     extern int mainMenu_joyPort;
+    extern int mainMenu_customControls;
+    extern int mainMenu_custom_controlSet;
     extern int mainMenu_shader;
     extern int saveMenu_n_savestate;
     extern int mainMenu_case;
@@ -2758,7 +2761,7 @@ int run_overlay_vita(void)
     if (saveMenu_n_savestate >= 1 && saveMenu_n_savestate <= 10)
         s_quick_slot = saveMenu_n_savestate;
 
-    const int total_items = 14;
+    const int total_items = 18;
     int selected = 0;
     int exit_mode = 1;
     memset(&input, 0, sizeof(input));
@@ -2800,13 +2803,18 @@ int run_overlay_vita(void)
                 s_quick_slot += dir;
                 if (s_quick_slot < 1) s_quick_slot = 10;
                 if (s_quick_slot > 10) s_quick_slot = 1;
-            } else if (selected == 7 && cdrom_get_disc_count() > 1) {
+            } else if (selected == 8 && cdrom_get_disc_count() > 1) {
                 int count = cdrom_get_disc_count();
                 int next = (cdrom_get_current_disc() + dir + count) % count;
                 cdrom_select_disc(next);
-            } else if (selected == 8) {
-                mainMenu_joyPort = (mainMenu_joyPort == 1) ? 2 : 1;
             } else if (selected == 9) {
+                mainMenu_joyPort = (mainMenu_joyPort == 1) ? 2 : 1;
+            } else if (selected == 10) {
+                mainMenu_customControls = 1 - mainMenu_customControls;
+            } else if (selected == 11) {
+                mainMenu_custom_controlSet = (mainMenu_custom_controlSet + dir + 6) % 6;
+                remap_custom_controls();
+            } else if (selected == 13) {
                 mainMenu_shader = vita_shader_cycle(mainMenu_shader, dir);
             }
         }
@@ -2847,6 +2855,33 @@ int run_overlay_vita(void)
                     vita_show_message_box("Load State", "No save state exists in the selected slot.", "OK (X)");
                 }
             } else if (selected == 6) {
+                char start_dir[300];
+                if (uae4all_image_file0[0] != '\0') {
+                    strncpy(start_dir, uae4all_image_file0, sizeof(start_dir) - 1);
+                    start_dir[sizeof(start_dir) - 1] = '\0';
+                    char *slash = strrchr(start_dir, '/');
+                    if (slash && slash > start_dir) *slash = '\0';
+                } else {
+                    strncpy(start_dir, currentDir[0] ? currentDir : "ux0:/", sizeof(start_dir) - 1);
+                    start_dir[sizeof(start_dir) - 1] = '\0';
+                }
+                char new_file[512];
+                new_file[0] = '\0';
+                int res = vita_gui_run_browser(new_file, start_dir, 0);
+                input.pressed = 0;
+                if (res == 1 && new_file[0] != '\0') {
+                    strncpy(uae4all_image_file0, new_file, 255);
+                    uae4all_image_file0[255] = '\0';
+                    gui_update();
+                    gui_set_message("DF0 Disk Inserted", 90);
+                    mainMenu_case = MAIN_MENU_CASE_RUN;
+                    exit_mode = 1;
+                    break;
+                } else if (res == 2) {
+                    uae4all_image_file0[0] = '\0';
+                    gui_update();
+                }
+            } else if (selected == 7) {
                 char tmp_df[256];
                 strcpy(tmp_df, uae4all_image_file0);
                 strcpy(uae4all_image_file0, uae4all_image_file1);
@@ -2856,7 +2891,7 @@ int run_overlay_vita(void)
                 mainMenu_case = MAIN_MENU_CASE_RUN;
                 exit_mode = 1;
                 break;
-            } else if (selected == 7) {
+            } else if (selected == 8) {
                 int count = cdrom_get_disc_count();
                 if (count > 1) {
                     int next = (cdrom_get_current_disc() + 1) % count;
@@ -2869,28 +2904,45 @@ int run_overlay_vita(void)
                     exit_mode = 1;
                     break;
                 }
-            } else if (selected == 8) {
-                mainMenu_joyPort = (mainMenu_joyPort == 1) ? 2 : 1;
             } else if (selected == 9) {
-                mainMenu_shader = vita_shader_cycle(mainMenu_shader, 1);
+                mainMenu_joyPort = (mainMenu_joyPort == 1) ? 2 : 1;
             } else if (selected == 10) {
+                mainMenu_customControls = 1 - mainMenu_customControls;
+            } else if (selected == 11) {
+                mainMenu_custom_controlSet = (mainMenu_custom_controlSet + 1) % 6;
+                remap_custom_controls();
+            } else if (selected == 12) {
+                int res = vita_remap_browse_and_load();
+                input.pressed = 0;
+                if (res == 1) {
+                    char rname[128];
+                    char rmsg[192];
+                    vita_remap_get_active_name(rname, sizeof(rname));
+                    snprintf(rmsg, sizeof(rmsg), "Remap profile \"%s\" loaded and active.", rname);
+                    vita_show_message_box("Named Remap Profile", rmsg, "OK (X)");
+                } else if (res == 0) {
+                    vita_show_message_box("Named Remap Profile", "Invalid or unreadable remap .cfg file.", "OK (X)");
+                }
+            } else if (selected == 13) {
+                mainMenu_shader = vita_shader_cycle(mainMenu_shader, 1);
+            } else if (selected == 14) {
                 vita_screenshot_request = 1;
                 mainMenu_case = MAIN_MENU_CASE_RUN;
                 exit_mode = 1;
                 break;
-            } else if (selected == 11) {
+            } else if (selected == 15) {
                 vita_cover_shot_request = 1;
                 mainMenu_case = MAIN_MENU_CASE_RUN;
                 exit_mode = 1;
                 break;
-            } else if (selected == 12) {
+            } else if (selected == 16) {
                 uae4all_image_file0[0] = '\0';
                 cdrom_close_image();
                 gui_update();
                 mainMenu_case = MAIN_MENU_CASE_RUN;
                 exit_mode = 1;
                 break;
-            } else if (selected == 13) {
+            } else if (selected == 17) {
                 bReloadKickstart = 1;
                 mainMenu_case = MAIN_MENU_CASE_RESET;
                 exit_mode = 2;
@@ -2911,8 +2963,17 @@ int run_overlay_vita(void)
 
         const char *df0_name = uae4all_image_file0[0] ? (strrchr(uae4all_image_file0, '/') ? strrchr(uae4all_image_file0, '/') + 1 : uae4all_image_file0) : "Empty";
         const char *df1_name = uae4all_image_file1[0] ? (strrchr(uae4all_image_file1, '/') ? strrchr(uae4all_image_file1, '/') + 1 : uae4all_image_file1) : "Empty";
+        char df0_sub[160];
+        snprintf(df0_sub, sizeof(df0_sub), "Current DF0: %s", df0_name);
         char swap_sub[160];
         snprintf(swap_sub, sizeof(swap_sub), "DF0: %s  |  DF1: %s", df0_name, df1_name);
+
+        char active_remap[128];
+        vita_remap_get_active_name(active_remap, sizeof(active_remap));
+        char profile_val[96];
+        snprintf(profile_val, sizeof(profile_val), "Profile %d (Remap: %s)", (mainMenu_custom_controlSet % 6) + 1, active_remap);
+        char remap_load_sub[160];
+        snprintf(remap_load_sub, sizeof(remap_load_sub), "Active: %s (switch HDF game profile in conf/)", active_remap);
 
         char disc_val[64];
         int cd_count = cdrom_get_disc_count();
@@ -2962,27 +3023,39 @@ int run_overlay_vita(void)
                     vita_draw_button_item(40.0f, y, VITA_SCREEN_W - 80.0f, item_h, "Quick Load State", load_sub, "LOAD", focused, false);
                     break;
                 case 6:
-                    vita_draw_button_item(40.0f, y, VITA_SCREEN_W - 80.0f, item_h, "Swap Floppy DF0 <-> DF1", swap_sub, "SWAP", focused, false);
+                    vita_draw_button_item(40.0f, y, VITA_SCREEN_W - 80.0f, item_h, "Insert / Change Disk (DF0)...", df0_sub, "DF0", focused, false);
                     break;
                 case 7:
-                    vita_draw_selector_item(40.0f, y, VITA_SCREEN_W - 80.0f, item_h, "Switch CD32 Multi-Disc", disc_val, focused);
+                    vita_draw_button_item(40.0f, y, VITA_SCREEN_W - 80.0f, item_h, "Swap Floppy DF0 <-> DF1", swap_sub, "SWAP", focused, false);
                     break;
                 case 8:
-                    vita_draw_selector_item(40.0f, y, VITA_SCREEN_W - 80.0f, item_h, "Joystick Port", (mainMenu_joyPort == 1) ? "Amiga Port 0 (Mouse Port)" : "Amiga Port 1 (Joystick Port)", focused);
+                    vita_draw_selector_item(40.0f, y, VITA_SCREEN_W - 80.0f, item_h, "Switch CD32 Multi-Disc", disc_val, focused);
                     break;
                 case 9:
-                    vita_draw_selector_item(40.0f, y, VITA_SCREEN_W - 80.0f, item_h, "Display Shader / Filter", vita_shader_label(mainMenu_shader), focused);
+                    vita_draw_selector_item(40.0f, y, VITA_SCREEN_W - 80.0f, item_h, "Joystick Port", (mainMenu_joyPort == 1) ? "Amiga Port 0 (Mouse Port)" : "Amiga Port 1 (Joystick Port)", focused);
                     break;
                 case 10:
-                    vita_draw_button_item(40.0f, y, VITA_SCREEN_W - 80.0f, item_h, "Take Screenshot", "Save timestamped PNG in screenshots/", "SHOT", focused, false);
+                    vita_draw_switch_item(40.0f, y, VITA_SCREEN_W - 80.0f, item_h, "Custom Controls (Remap)", mainMenu_customControls == 1, focused);
                     break;
                 case 11:
-                    vita_draw_button_item(40.0f, y, VITA_SCREEN_W - 80.0f, item_h, "Save Frame as Game Cover", "Use current game screen as Library cover", "COVER", focused, false);
+                    vita_draw_selector_item(40.0f, y, VITA_SCREEN_W - 80.0f, item_h, "Control Profile (1-6)", profile_val, focused);
                     break;
                 case 12:
-                    vita_draw_button_item(40.0f, y, VITA_SCREEN_W - 80.0f, item_h, "Eject DF0 & CD32", "Remove disk from DF0 and close CD image", "EJECT", focused, false);
+                    vita_draw_button_item(40.0f, y, VITA_SCREEN_W - 80.0f, item_h, "Load Remap Profile...", remap_load_sub, "BROWSE", focused, false);
                     break;
                 case 13:
+                    vita_draw_selector_item(40.0f, y, VITA_SCREEN_W - 80.0f, item_h, "Display Shader / Filter", vita_shader_label(mainMenu_shader), focused);
+                    break;
+                case 14:
+                    vita_draw_button_item(40.0f, y, VITA_SCREEN_W - 80.0f, item_h, "Take Screenshot", "Save timestamped PNG in screenshots/", "SHOT", focused, false);
+                    break;
+                case 15:
+                    vita_draw_button_item(40.0f, y, VITA_SCREEN_W - 80.0f, item_h, "Save Frame as Game Cover", "Use current game screen as Library cover", "COVER", focused, false);
+                    break;
+                case 16:
+                    vita_draw_button_item(40.0f, y, VITA_SCREEN_W - 80.0f, item_h, "Eject DF0 & CD32", "Remove disk from DF0 and close CD image", "EJECT", focused, false);
+                    break;
+                case 17:
                     vita_draw_button_item(40.0f, y, VITA_SCREEN_W - 80.0f, item_h, "Reboot Amiga", "Hard reset virtual Amiga system", "RESET", focused, false);
                     break;
             }

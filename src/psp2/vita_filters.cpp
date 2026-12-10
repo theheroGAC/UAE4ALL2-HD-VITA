@@ -514,6 +514,10 @@ static void neon_build_scale50_row(const uint16_t *src_row, uint16_t *dst_row, i
 
 static void copy_curved_crt_row(uint16_t *drow, const uint16_t *srow, int dw, int y, int dh)
 {
+    if (!mainMenu_vitaCrtCurvature) {
+        memcpy(drow, srow, (size_t)dw * 2);
+        return;
+    }
     int inset = (int)s_bezel_inset[y];
     int span = dw - inset * 2;
     if (span <= 0) {

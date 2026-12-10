@@ -2054,40 +2054,118 @@ void vita_view_presets(VitaInputState *input, int *selected_item)
 }
 
 static void vita_get_game_label(char *destination, size_t destination_size);
+static const char *vita_get_active_game_path(void);
+
+static char s_active_remap_name[128] = "";
+static char s_last_seen_game_path[256] = "";
+static int s_remap_manual_override = 0;
+
+static void vita_remap_sanitize_name(const char *raw, char *out, size_t out_size)
+{
+    if (!out || out_size == 0) return;
+    out[0] = '\0';
+    if (!raw) return;
+    while (*raw == ' ' || *raw == '\t') raw++;
+    size_t len = 0;
+    for (size_t i = 0; raw[i] != '\0' && len < out_size - 1; i++) {
+        char c = raw[i];
+        if (c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' ||
+            c == '"' || c == '<' || c == '>' || c == '|') {
+            c = '_';
+        }
+        out[len++] = c;
+    }
+    out[len] = '\0';
+    while (len > 0 && (out[len - 1] == ' ' || out[len - 1] == '\t' || out[len - 1] == '.'))
+        out[--len] = '\0';
+    if (len >= 4 && strcasecmp(out + len - 4, ".cfg") == 0) {
+        len -= 4;
+        out[len] = '\0';
+        while (len > 0 && (out[len - 1] == ' ' || out[len - 1] == '\t' || out[len - 1] == '.'))
+            out[--len] = '\0';
+    }
+    if (strncasecmp(out, "remap_", 6) == 0) {
+        memmove(out, out + 6, strlen(out + 6) + 1);
+    }
+}
+
+static void vita_remap_build_path_for_name(const char *raw_name, char *out, size_t out_size)
+{
+    if (!out || out_size == 0) return;
+    out[0] = '\0';
+    char clean[128];
+    vita_remap_sanitize_name(raw_name, clean, sizeof(clean));
+    if (clean[0] == '\0') return;
+    snprintf(out, out_size, "ux0:/data/uae4all/conf/remap_%s.cfg", clean);
+}
+
 static void vita_remap_build_path(char *out, size_t out_size)
 {
     char label[128];
     vita_get_game_label(label, sizeof(label));
-    for (size_t i = 0; label[i] != 0; i++) {
-        char c = label[i];
-        if (c == 47 || c == 92 || c == 58 || c == 42 || c == 63 || c == 34 || c == 60 || c == 62 || c == 124) label[i] = 95;
-    }
-    if (label[0] == 0) {
-        out[0] = 0;
+    if (label[0] == '\0' || strcmp(label, "No game loaded") == 0) {
+        if (out && out_size > 0) out[0] = '\0';
         return;
     }
-    snprintf(out, out_size, "ux0:/data/uae4all/conf/remap_%s.cfg", label);
+    vita_remap_build_path_for_name(label, out, out_size);
 }
-static int vita_remap_exists(void)
+
+static void vita_remap_extract_display_name(const char *path, char *out, size_t out_size)
 {
-    char path[300];
-    vita_remap_build_path(path, sizeof(path));
-    if (path[0] == 0) return 0;
+    if (!out || out_size == 0) return;
+    out[0] = '\0';
+    if (!path || path[0] == '\0') return;
+    const char *slash1 = strrchr(path, '/');
+    const char *slash2 = strrchr(path, '\\');
+    const char *base = path;
+    if (slash1 && slash1 + 1 > base) base = slash1 + 1;
+    if (slash2 && slash2 + 1 > base) base = slash2 + 1;
+    if (strncasecmp(base, "remap_", 6) == 0)
+        base += 6;
+    strncpy(out, base, out_size - 1);
+    out[out_size - 1] = '\0';
+    size_t len = strlen(out);
+    if (len >= 4 && strcasecmp(out + len - 4, ".cfg") == 0)
+        out[len - 4] = '\0';
+    if (out[0] == '\0') {
+        strncpy(out, "Default", out_size - 1);
+        out[out_size - 1] = '\0';
+    }
+}
+
+static int vita_remap_file_exists(const char *path)
+{
+    if (!path || path[0] == '\0') return 0;
     FILE *f = fopen(path, "rb");
     if (!f) return 0;
     fclose(f);
     return 1;
 }
-static int vita_remap_save_game(void)
+
+static int vita_remap_exists(void)
 {
     char path[300];
     vita_remap_build_path(path, sizeof(path));
-    if (path[0] == 0) return 0;
+    return vita_remap_file_exists(path);
+}
+
+static void vita_remap_sync_seen_game_path(void)
+{
+    const char *cur_path = vita_get_active_game_path();
+    if (!cur_path) cur_path = "";
+    strncpy(s_last_seen_game_path, cur_path, sizeof(s_last_seen_game_path) - 1);
+    s_last_seen_game_path[sizeof(s_last_seen_game_path) - 1] = '\0';
+}
+
+static int vita_remap_save_to_path(const char *path, const char *display_name, int is_manual)
+{
+    if (!path || path[0] == '\0') return 0;
+    sceIoMkdir("ux0:/data/uae4all", 0777);
+    sceIoMkdir("ux0:/data/uae4all/conf", 0777);
     FILE *f = fopen(path, "wb");
     if (!f) return 0;
     fprintf(f, "vita_remap=1\n");
     fprintf(f, "custom=%d set=%d joyport=%d\n", mainMenu_customControls, mainMenu_custom_controlSet, mainMenu_joyPort);
-    fprintf(f, "cd32=%d %d %d %d %d %d %d %d\n", mainMenu_cd32Remap, mainMenu_cd32Map[0], mainMenu_cd32Map[1], mainMenu_cd32Map[2], mainMenu_cd32Map[3], mainMenu_cd32Map[4], mainMenu_cd32Map[5], mainMenu_cd32Map[6]);
     for (int c = 0; c < 4; c++) {
         fprintf(f, "pad%d=%d %d %d %d %d %d %d %d %d %d %d %d %d %d\n", c,
             mainMenu_custom_up[c], mainMenu_custom_down[c], mainMenu_custom_left[c], mainMenu_custom_right[c],
@@ -2095,56 +2173,114 @@ static int vita_remap_save_game(void)
             mainMenu_custom_X[c], mainMenu_custom_B[c], mainMenu_custom_A[c], mainMenu_custom_Y[c],
             mainMenu_custom_L[c], mainMenu_custom_R[c]);
     }
+    fprintf(f, "cd32=%d %d %d %d %d %d %d %d\n", mainMenu_cd32Remap, mainMenu_cd32Map[0], mainMenu_cd32Map[1], mainMenu_cd32Map[2], mainMenu_cd32Map[3], mainMenu_cd32Map[4], mainMenu_cd32Map[5], mainMenu_cd32Map[6]);
     fclose(f);
+    if (display_name && display_name[0] != '\0') {
+        strncpy(s_active_remap_name, display_name, sizeof(s_active_remap_name) - 1);
+        s_active_remap_name[sizeof(s_active_remap_name) - 1] = '\0';
+    } else {
+        vita_remap_extract_display_name(path, s_active_remap_name, sizeof(s_active_remap_name));
+    }
+    if (is_manual) {
+        s_remap_manual_override = 1;
+        vita_remap_sync_seen_game_path();
+    }
     return 1;
 }
+
+static int vita_remap_load_from_path(const char *path, int is_manual)
+{
+    if (!path || path[0] == '\0') return 0;
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0;
+    char line[256];
+    int saw_custom = 0;
+    int saw_pads = 0;
+    int saw_cd32 = 0;
+    int tmp_custom = mainMenu_customControls;
+    int tmp_set = mainMenu_custom_controlSet;
+    int tmp_joy = mainMenu_joyPort;
+    int tmp_cd32_remap = 0;
+    int tmp_cd32_map[7] = { 1, 2, 0, 3, 5, 4, 7 };
+    int tmp_pads[4][14];
+    memset(tmp_pads, 0, sizeof(tmp_pads));
+
+    if (!fgets(line, sizeof(line), f) || strncmp(line, "vita_remap=", 11) != 0) {
+        fclose(f);
+        return 0;
+    }
+    while (fgets(line, sizeof(line), f)) {
+        if (sscanf(line, "custom=%d set=%d joyport=%d", &tmp_custom, &tmp_set, &tmp_joy) == 3) {
+            saw_custom = 1;
+        } else if (sscanf(line, "cd32=%d %d %d %d %d %d %d %d", &tmp_cd32_remap,
+            &tmp_cd32_map[0], &tmp_cd32_map[1], &tmp_cd32_map[2], &tmp_cd32_map[3],
+            &tmp_cd32_map[4], &tmp_cd32_map[5], &tmp_cd32_map[6]) == 8) {
+            saw_cd32 = 1;
+        } else {
+            int tag = -1;
+            int vals[14];
+            if (sscanf(line, "pad%d=%d %d %d %d %d %d %d %d %d %d %d %d %d %d", &tag,
+                &vals[0], &vals[1], &vals[2], &vals[3], &vals[4], &vals[5], &vals[6], &vals[7],
+                &vals[8], &vals[9], &vals[10], &vals[11], &vals[12], &vals[13]) == 15 &&
+                tag >= 0 && tag < 4) {
+                for (int k = 0; k < 14; k++) tmp_pads[tag][k] = vals[k];
+                saw_pads |= (1 << tag);
+            }
+        }
+    }
+    fclose(f);
+    if (!saw_custom || saw_pads != 0x0F)
+        return 0;
+    mainMenu_customControls = tmp_custom;
+    mainMenu_custom_controlSet = tmp_set;
+    mainMenu_joyPort = tmp_joy;
+    for (int c = 0; c < 4; c++) {
+        mainMenu_custom_up[c] = tmp_pads[c][0];
+        mainMenu_custom_down[c] = tmp_pads[c][1];
+        mainMenu_custom_left[c] = tmp_pads[c][2];
+        mainMenu_custom_right[c] = tmp_pads[c][3];
+        mainMenu_custom_stickup[c] = tmp_pads[c][4];
+        mainMenu_custom_stickdown[c] = tmp_pads[c][5];
+        mainMenu_custom_stickleft[c] = tmp_pads[c][6];
+        mainMenu_custom_stickright[c] = tmp_pads[c][7];
+        mainMenu_custom_X[c] = tmp_pads[c][8];
+        mainMenu_custom_B[c] = tmp_pads[c][9];
+        mainMenu_custom_A[c] = tmp_pads[c][10];
+        mainMenu_custom_Y[c] = tmp_pads[c][11];
+        mainMenu_custom_L[c] = tmp_pads[c][12];
+        mainMenu_custom_R[c] = tmp_pads[c][13];
+    }
+    mainMenu_cd32Remap = saw_cd32 ? tmp_cd32_remap : 0;
+    for (int i = 0; i < 7; i++)
+        mainMenu_cd32Map[i] = tmp_cd32_map[i];
+    if (mainMenu_custom_controlSet < 0 || mainMenu_custom_controlSet > 5) mainMenu_custom_controlSet = 0;
+    mapback_custom_controls();
+    remap_custom_controls();
+    vita_remap_extract_display_name(path, s_active_remap_name, sizeof(s_active_remap_name));
+    if (is_manual) {
+        s_remap_manual_override = 1;
+        vita_remap_sync_seen_game_path();
+    } else {
+        s_remap_manual_override = 0;
+    }
+    return 1;
+}
+
+static int vita_remap_save_game(void)
+{
+    char path[300];
+    char label[128];
+    vita_remap_build_path(path, sizeof(path));
+    if (path[0] == '\0') return 0;
+    vita_get_game_label(label, sizeof(label));
+    return vita_remap_save_to_path(path, label, 0);
+}
+
 static int vita_remap_load_game(void)
 {
     char path[300];
     vita_remap_build_path(path, sizeof(path));
-    if (path[0] == 0) return 0;
-    FILE *f = fopen(path, "rb");
-    if (!f) return 0;
-    int tag = 0;
-    char line[256];
-    if (!fgets(line, sizeof(line), f)) { fclose(f); return 0; }
-    if (fscanf(f, "custom=%d set=%d joyport=%d\n", &mainMenu_customControls, &mainMenu_custom_controlSet, &mainMenu_joyPort) != 3) { fclose(f); return 0; }
-    for (int c = 0; c < 4; c++) {
-        int vals[14];
-        if (fscanf(f, "pad%d=%d %d %d %d %d %d %d %d %d %d %d %d %d %d\n", &tag,
-            &vals[0], &vals[1], &vals[2], &vals[3], &vals[4], &vals[5], &vals[6], &vals[7],
-            &vals[8], &vals[9], &vals[10], &vals[11], &vals[12], &vals[13]) != 15) { fclose(f); return 0; }
-        mainMenu_custom_up[c] = vals[0];
-        mainMenu_custom_down[c] = vals[1];
-        mainMenu_custom_left[c] = vals[2];
-        mainMenu_custom_right[c] = vals[3];
-        mainMenu_custom_stickup[c] = vals[4];
-        mainMenu_custom_stickdown[c] = vals[5];
-        mainMenu_custom_stickleft[c] = vals[6];
-        mainMenu_custom_stickright[c] = vals[7];
-        mainMenu_custom_X[c] = vals[8];
-        mainMenu_custom_B[c] = vals[9];
-        mainMenu_custom_A[c] = vals[10];
-        mainMenu_custom_Y[c] = vals[11];
-        mainMenu_custom_L[c] = vals[12];
-        mainMenu_custom_R[c] = vals[13];
-    }
-    if (fscanf(f, "cd32=%d %d %d %d %d %d %d %d\n", &mainMenu_cd32Remap, &mainMenu_cd32Map[0], &mainMenu_cd32Map[1], &mainMenu_cd32Map[2], &mainMenu_cd32Map[3], &mainMenu_cd32Map[4], &mainMenu_cd32Map[5], &mainMenu_cd32Map[6]) != 8) {
-        mainMenu_cd32Remap = 0;
-        mainMenu_cd32Map[0] = 1;
-        mainMenu_cd32Map[1] = 2;
-        mainMenu_cd32Map[2] = 0;
-        mainMenu_cd32Map[3] = 3;
-        mainMenu_cd32Map[4] = 5;
-        mainMenu_cd32Map[5] = 4;
-        mainMenu_cd32Map[6] = 7;
-    }
-    fclose(f);
-    if (mainMenu_custom_controlSet < 0) mainMenu_custom_controlSet = 0;
-    if (mainMenu_custom_controlSet > 5) mainMenu_custom_controlSet = 0;
-    mapback_custom_controls();
-    remap_custom_controls();
-    return 1;
+    return vita_remap_load_from_path(path, 0);
 }
 
 typedef struct {
@@ -2220,10 +2356,100 @@ static void vita_remap_restore_backup(void)
     remap_custom_controls();
     s_remap_backup.valid = 0;
     s_remap_applied_game[0] = '\0';
+    s_active_remap_name[0] = '\0';
+    s_remap_manual_override = 0;
+}
+
+static int vita_remap_save_as(void)
+{
+    char initial[128];
+    initial[0] = '\0';
+    if (s_active_remap_name[0] != '\0') {
+        strncpy(initial, s_active_remap_name, sizeof(initial) - 1);
+        initial[sizeof(initial) - 1] = '\0';
+    } else {
+        vita_get_game_label(initial, sizeof(initial));
+        if (strcmp(initial, "No game loaded") == 0)
+            initial[0] = '\0';
+    }
+    char *raw = kbdvita_get((char *)"Save Remap Profile As (e.g. Pinball Dreams):", initial, 64, 0);
+    if (!raw || raw[0] == '\0')
+        return -1;
+    char clean[128];
+    vita_remap_sanitize_name(raw, clean, sizeof(clean));
+    if (clean[0] == '\0')
+        return 0;
+    char path[300];
+    vita_remap_build_path_for_name(clean, path, sizeof(path));
+    return vita_remap_save_to_path(path, clean, 1);
+}
+
+int vita_remap_browse_and_load(void)
+{
+    sceIoMkdir("ux0:/data/uae4all", 0777);
+    sceIoMkdir("ux0:/data/uae4all/conf", 0777);
+    char sel_path[512];
+    sel_path[0] = '\0';
+    int res = vita_gui_run_browser(sel_path, "ux0:/data/uae4all/conf", 13);
+    if (res != 1 || sel_path[0] == '\0')
+        return -1;
+    if (!s_remap_backup.valid)
+        vita_remap_capture_backup();
+    return vita_remap_load_from_path(sel_path, 1) ? 1 : 0;
+}
+
+static int vita_remap_browse_and_delete(void)
+{
+    sceIoMkdir("ux0:/data/uae4all", 0777);
+    sceIoMkdir("ux0:/data/uae4all/conf", 0777);
+    char sel_path[512];
+    sel_path[0] = '\0';
+    int res = vita_gui_run_browser(sel_path, "ux0:/data/uae4all/conf", 13);
+    if (res != 1 || sel_path[0] == '\0')
+        return -1;
+    char del_name[128];
+    vita_remap_extract_display_name(sel_path, del_name, sizeof(del_name));
+    char prompt[200];
+    snprintf(prompt, sizeof(prompt), "Delete remap profile \"%s\"?", del_name);
+    if (!vita_show_confirm_box("Delete Remap Profile", prompt, "Delete", "Cancel"))
+        return -1;
+    if (remove(sel_path) == 0) {
+        if (s_active_remap_name[0] != '\0' && strcasecmp(s_active_remap_name, del_name) == 0) {
+            s_active_remap_name[0] = '\0';
+            s_remap_manual_override = 0;
+        }
+        return 1;
+    }
+    return 0;
+}
+
+void vita_remap_get_active_name(char *out, size_t out_size)
+{
+    if (!out || out_size == 0) return;
+    if (s_active_remap_name[0] != '\0') {
+        strncpy(out, s_active_remap_name, out_size - 1);
+    } else {
+        strncpy(out, "Default", out_size - 1);
+    }
+    out[out_size - 1] = '\0';
 }
 
 void vita_remap_apply_for_active_game(void)
 {
+    const char *cur_path = vita_get_active_game_path();
+    if (!cur_path) cur_path = "";
+    int media_changed = (strcmp(s_last_seen_game_path, cur_path) != 0);
+    if (media_changed) {
+        int prev_had_media = (s_last_seen_game_path[0] != '\0');
+        strncpy(s_last_seen_game_path, cur_path, sizeof(s_last_seen_game_path) - 1);
+        s_last_seen_game_path[sizeof(s_last_seen_game_path) - 1] = '\0';
+        if (prev_had_media) {
+            s_remap_manual_override = 0;
+            s_active_remap_name[0] = '\0';
+        }
+    }
+    if (s_remap_manual_override)
+        return;
     char label[128];
     vita_get_game_label(label, sizeof(label));
     if (!mainMenu_autoLoadRemap) {
@@ -2242,7 +2468,7 @@ void vita_remap_apply_for_active_game(void)
             strncpy(s_remap_applied_game, label, sizeof(s_remap_applied_game) - 1);
             s_remap_applied_game[sizeof(s_remap_applied_game) - 1] = '\0';
         }
-    } else if (s_remap_applied_game[0] != '\0') {
+    } else if (s_remap_applied_game[0] != '\0' || s_remap_backup.valid) {
         vita_remap_restore_backup();
     }
 }
@@ -2621,7 +2847,7 @@ void vita_view_cd32(VitaInputState *input, int *selected_item)
 }
 void vita_view_display(VitaInputState *input, int *selected_item)
 {
-    const int total_items = mainMenu_vitaExpertMode ? 13 : 4;
+    const int total_items = mainMenu_vitaExpertMode ? 14 : 5;
     const float start_y = VITA_LIST_START_Y;
     const float item_h = VITA_LIST_ITEM_H;
     const float item_gap = VITA_LIST_ITEM_GAP;
@@ -2651,12 +2877,16 @@ void vita_view_display(VitaInputState *input, int *selected_item)
                 mainMenu_shader = vita_shader_cycle(mainMenu_shader, dir);
                 break;
             case 2:
-                mainMenu_ntsc = (mainMenu_ntsc + dir + 2) % 2;
+                mainMenu_vitaCrtCurvature = 1 - mainMenu_vitaCrtCurvature;
+                vita_crt_curvature_save();
                 break;
             case 3:
+                mainMenu_ntsc = (mainMenu_ntsc + dir + 2) % 2;
+                break;
+            case 4:
                 mainMenu_showStatus = (mainMenu_showStatus + dir + 4) % 4;
                 break;
-            case 4: {
+            case 5: {
                 if (!mainMenu_displayAuto) {
                     int width_group = (presetModeId / 10 + dir + 6) % 6;
                     int height_mode = presetModeId % 10;
@@ -2664,7 +2894,7 @@ void vita_view_display(VitaInputState *input, int *selected_item)
                 }
                 break;
             }
-            case 5: {
+            case 6: {
                 if (!mainMenu_displayAuto) {
                     int width_group = (presetModeId / 10) * 10;
                     int height_mode = (presetModeId % 10 + dir + 9) % 9;
@@ -2672,41 +2902,41 @@ void vita_view_display(VitaInputState *input, int *selected_item)
                 }
                 break;
             }
-            case 6:
+            case 7:
                 if (!mainMenu_displayAuto) {
                     mainMenu_autoCrop = (mainMenu_autoCrop + dir + 2) % 2;
                 }
                 break;
-            case 7:
+            case 8:
                 mainMenu_frameskip += dir;
                 if (mainMenu_frameskip < 0) mainMenu_frameskip = 8;
                 if (mainMenu_frameskip > 8) mainMenu_frameskip = 0;
                 break;
-            case 8:
+            case 9:
                 mainMenu_cutLeft += dir;
                 if (mainMenu_cutLeft < 0) mainMenu_cutLeft = 0;
                 if (mainMenu_cutLeft > 100) mainMenu_cutLeft = 100;
                 break;
-            case 9:
+            case 10:
                 mainMenu_cutRight += dir;
                 if (mainMenu_cutRight < 0) mainMenu_cutRight = 0;
                 if (mainMenu_cutRight > 100) mainMenu_cutRight = 100;
                 break;
-            case 10:
+            case 11:
                 if (!mainMenu_displayAuto) {
                     moveY += dir;
                     if (moveY < -40) moveY = -40;
                     if (moveY > 128) moveY = 128;
                 }
                 break;
-            case 11:
+            case 12:
                 if (!mainMenu_displayAuto) {
                     mainMenu_screenOffsetY += dir * 8;
                     if (mainMenu_screenOffsetY < -128) mainMenu_screenOffsetY = -128;
                     if (mainMenu_screenOffsetY > 128) mainMenu_screenOffsetY = 128;
                 }
                 break;
-            case 12:
+            case 13:
                 if (!mainMenu_displayAuto) {
                     mainMenu_screenOffsetX += dir * 8;
                     if (mainMenu_screenOffsetX < -128) mainMenu_screenOffsetX = -128;
@@ -2764,9 +2994,10 @@ void vita_view_display(VitaInputState *input, int *selected_item)
     char cut_right_value[16];
     snprintf(cut_right_value, sizeof(cut_right_value), "%d px", mainMenu_cutRight);
 
-    const char *item_titles[13] = {
+    const char *item_titles[14] = {
         "Game Display Mode",
         "Display Shader / Filter",
+        "CRT Curvature (CRT Filters)",
         "Screen Refresh & Region",
         "Status Bar (Floppy LED/FPS)",
         "Horizontal Resolution",
@@ -2779,9 +3010,10 @@ void vita_view_display(VitaInputState *input, int *selected_item)
         "Game Screen Offset Y",
         "Game Screen Offset X"
     };
-    const char *item_values[13] = {
+    const char *item_values[14] = {
         mainMenu_displayAuto ? "Auto (DIW / Overscan Fit)" : "Manual",
         vita_shader_label(mainMenu_shader),
+        mainMenu_vitaCrtCurvature ? "Curved Tube (Rounded Borders)" : "Flat Screen",
         ntsc_names[mainMenu_ntsc % 2],
         status_names[mainMenu_showStatus % 4],
         mainMenu_displayAuto ? "[Auto Dynamic]" : width_names[(presetModeId / 10) % 6],
@@ -2807,6 +3039,45 @@ void vita_view_display(VitaInputState *input, int *selected_item)
 
 static bool s_custom_controls_modal_open = false;
 static int s_custom_modal_selected = 0;
+static int s_custom_template_idx = 0;
+
+typedef struct {
+    const char *name;
+    int x;
+    int b;
+    int a;
+    int y;
+    int l;
+    int r;
+} VitaControlTemplate;
+
+static const VitaControlTemplate s_control_templates[4] = {
+    { "Default Amiga", -3, -4, 23, 27, 0, 0 },
+    { "Platformer (Cross=Jump)", -5, -4, -3, 23, 27, 26 },
+    { "Pinball (L/R Flippers)", -6, -3, 23, 87, 33, 34 },
+    { "Action + Quick Keys", -3, -4, 23, 26, 27, 87 }
+};
+
+static void vita_apply_control_template(int c, int tmpl_id)
+{
+    if (c < 0 || c >= MAX_NUM_CONTROLLERS) c = 0;
+    if (tmpl_id < 0 || tmpl_id >= 4) tmpl_id = 0;
+    const VitaControlTemplate *t = &s_control_templates[tmpl_id];
+    mainMenu_custom_up[c] = -5;
+    mainMenu_custom_down[c] = -6;
+    mainMenu_custom_left[c] = -7;
+    mainMenu_custom_right[c] = -8;
+    mainMenu_custom_stickup[c] = -5;
+    mainMenu_custom_stickdown[c] = -6;
+    mainMenu_custom_stickleft[c] = -7;
+    mainMenu_custom_stickright[c] = -8;
+    mainMenu_custom_X[c] = t->x;
+    mainMenu_custom_B[c] = t->b;
+    mainMenu_custom_A[c] = t->a;
+    mainMenu_custom_Y[c] = t->y;
+    mainMenu_custom_L[c] = t->l;
+    mainMenu_custom_R[c] = t->r;
+}
 
 void vita_view_controls(VitaInputState *input, int *selected_item)
 {
@@ -2814,7 +3085,7 @@ void vita_view_controls(VitaInputState *input, int *selected_item)
     static const int s_num_mouse_mults = sizeof(s_mouse_mult_table) / sizeof(s_mouse_mult_table[0]);
 
     if (s_custom_controls_modal_open) {
-        const int m_total_items = 18;
+        const int m_total_items = 19;
         if (s_custom_modal_selected < 0) s_custom_modal_selected = 0;
         if (s_custom_modal_selected >= m_total_items) s_custom_modal_selected = m_total_items - 1;
 
@@ -2837,21 +3108,9 @@ void vita_view_controls(VitaInputState *input, int *selected_item)
             return;
         }
 
-        if (input->pressed & SCE_CTRL_CROSS && s_custom_modal_selected == 17) {
-            mainMenu_custom_up[c] = -5;
-            mainMenu_custom_down[c] = -6;
-            mainMenu_custom_left[c] = -7;
-            mainMenu_custom_right[c] = -8;
-            mainMenu_custom_stickup[c] = -5;
-            mainMenu_custom_stickdown[c] = -6;
-            mainMenu_custom_stickleft[c] = -7;
-            mainMenu_custom_stickright[c] = -8;
-            mainMenu_custom_X[c] = -3;
-            mainMenu_custom_B[c] = -4;
-            mainMenu_custom_A[c] = 23;
-            mainMenu_custom_Y[c] = 27;
-            mainMenu_custom_L[c] = 0;
-            mainMenu_custom_R[c] = 0;
+        if (input->pressed & SCE_CTRL_CROSS && s_custom_modal_selected == 18) {
+            s_custom_template_idx = 0;
+            vita_apply_control_template(c, 0);
             mapback_custom_controls();
             remap_custom_controls();
             vita_show_message_box("Controls Reset", "Controller mappings reset to default Amiga layout.", "OK (X)");
@@ -2943,8 +3202,15 @@ void vita_view_controls(VitaInputState *input, int *selected_item)
                     mapback_custom_controls();
                     remap_custom_controls();
                     break;
+                case 17:
+                    s_custom_template_idx = (s_custom_template_idx + dir + 4) % 4;
+                    vita_apply_control_template(c, s_custom_template_idx);
+                    mainMenu_customControls = 1;
+                    mapback_custom_controls();
+                    remap_custom_controls();
+                    break;
             }
-            if (s_custom_modal_selected >= 3 && s_custom_modal_selected <= 16)
+            if (s_custom_modal_selected >= 3 && s_custom_modal_selected <= 17)
                 mainMenu_customControls = 1;
         }
 
@@ -2954,7 +3220,6 @@ void vita_view_controls(VitaInputState *input, int *selected_item)
         const char *controller_names[4] = { "Controller 1 (Primary / Vita Controls)", "Controller 2 (External / DualShock)", "Controller 3", "Controller 4" };
         const char *profile_names[6] = { "Profile 1", "Profile 2", "Profile 3", "Profile 4", "Profile 5", "Profile 6" };
 
-        /* Modal Overlay Window */
         vita_draw_rounded_rect(20.0f, 20.0f, VITA_SCREEN_W - 40.0f, VITA_SCREEN_H - 40.0f, 12.0f, RGBA8(14, 18, 26, 250));
         vita_draw_card_custom(20.0f, 20.0f, VITA_SCREEN_W - 40.0f, VITA_SCREEN_H - 40.0f, RGBA8(14, 18, 26, 250), VITA_COLOR_FOCUS_BORDER);
 
@@ -3028,6 +3293,9 @@ void vita_view_controls(VitaInputState *input, int *selected_item)
                     vita_draw_selector_item(m_card_x, y, m_card_w, m_item_h, "Map R Trigger", vita_get_custom_action_name(mainMenu_custom_R[c]), focused);
                     break;
                 case 17:
+                    vita_draw_selector_item(m_card_x, y, m_card_w, m_item_h, "Apply Quick Control Template", s_control_templates[s_custom_template_idx].name, focused);
+                    break;
+                case 18:
                     vita_draw_button_item(m_card_x, y, m_card_w, m_item_h, "Reset Controller Mappings to Default", "Restore standard Amiga layout for this controller", "RESET", focused, false);
                     break;
             }
@@ -3036,7 +3304,7 @@ void vita_view_controls(VitaInputState *input, int *selected_item)
         return;
     }
 
-    const int total_items = 21;
+    const int total_items = 23;
     if (*selected_item < 0) *selected_item = 0;
     if (*selected_item >= total_items) *selected_item = total_items - 1;
 
@@ -3056,25 +3324,50 @@ void vita_view_controls(VitaInputState *input, int *selected_item)
     }
     if (input->pressed & SCE_CTRL_CROSS && *selected_item == 16) {
         if (vita_remap_save_game())
-            vita_show_message_box("Per-Game Remap", "Remap salvato per questo gioco.", "OK (X)");
+            vita_show_message_box("Per-Game Remap", "Remap saved for the active game file.", "OK (X)");
         else
-            vita_show_message_box("Per-Game Remap", "Nessun gioco attivo per il salvataggio.", "OK (X)");
+            vita_show_message_box("Per-Game Remap", "No active game file loaded to save remap.", "OK (X)");
         input->pressed = 0;
         return;
     }
     if (input->pressed & SCE_CTRL_CROSS && *selected_item == 17) {
-        if (vita_remap_load_game())
-            vita_show_message_box("Per-Game Remap", "Remap caricato per questo gioco.", "OK (X)");
-        else
-            vita_show_message_box("Per-Game Remap", "Nessun remap trovato per questo gioco.", "OK (X)");
+        int res = vita_remap_save_as();
+        if (res == 1) {
+            char msg[192];
+            snprintf(msg, sizeof(msg), "Remap profile \"%s\" saved in conf/.", s_active_remap_name);
+            vita_show_message_box("Named Remap Profile", msg, "OK (X)");
+        } else if (res == 0) {
+            vita_show_message_box("Named Remap Profile", "Failed to save remap profile.", "OK (X)");
+        }
         input->pressed = 0;
         return;
     }
     if (input->pressed & SCE_CTRL_CROSS && *selected_item == 18) {
-        char del_path[300];
-        vita_remap_build_path(del_path, sizeof(del_path));
-        if (del_path[0] != 0) remove(del_path);
-        vita_show_message_box("Per-Game Remap", "Remap eliminato per questo gioco.", "OK (X)");
+        int res = vita_remap_browse_and_load();
+        if (res == 1) {
+            char msg[192];
+            snprintf(msg, sizeof(msg), "Remap profile \"%s\" loaded and active.", s_active_remap_name);
+            vita_show_message_box("Named Remap Profile", msg, "OK (X)");
+        } else if (res == 0) {
+            vita_show_message_box("Named Remap Profile", "Invalid or unreadable remap .cfg file.", "OK (X)");
+        }
+        input->pressed = 0;
+        return;
+    }
+    if (input->pressed & SCE_CTRL_CROSS && *selected_item == 19) {
+        if (vita_remap_load_game())
+            vita_show_message_box("Per-Game Remap", "Remap loaded for the active game file.", "OK (X)");
+        else
+            vita_show_message_box("Per-Game Remap", "No remap found for the active game file.", "OK (X)");
+        input->pressed = 0;
+        return;
+    }
+    if (input->pressed & SCE_CTRL_CROSS && *selected_item == 20) {
+        int res = vita_remap_browse_and_delete();
+        if (res == 1)
+            vita_show_message_box("Delete Remap Profile", "Selected remap profile deleted.", "OK (X)");
+        else if (res == 0)
+            vita_show_message_box("Delete Remap Profile", "Failed to delete selected remap profile.", "OK (X)");
         input->pressed = 0;
         return;
     }
@@ -3160,10 +3453,10 @@ void vita_view_controls(VitaInputState *input, int *selected_item)
             case 15:
                 mainMenu_autoEjectFloppy = 1 - mainMenu_autoEjectFloppy;
                 break;
-            case 19:
+            case 21:
                 mainMenu_autoLoadRemap = 1 - mainMenu_autoLoadRemap;
                 break;
-            case 20:
+            case 22:
                 mainMenu_rightStickAction = (mainMenu_rightStickAction + dir + 3) % 3;
                 break;
         }
@@ -3179,7 +3472,12 @@ void vita_view_controls(VitaInputState *input, int *selected_item)
 
     const char *touch_modes[3] = { "Disabled", "Front Touchscreen Only", "Both (Front Touch + Rear Trackpad)" };
     const char *vkbd_lang_names[4] = { "US (QWERTY Standard)", "UK (English)", "German (QWERTZ)", "French (AZERTY)" };
-    const char *vkbd_style_names[4] = { "Original (Classic Amiga Gray)", "Warm (Beige Classic)", "Cool (Modern Blue)", "Dark (Midnight Slate)" };
+    const char *vkbd_style_names[4] = {
+        "Amiga 500 Classic (Two-Tone Beige)",
+        "Amiga 1200 Pearl (Ivory & Slate)",
+        "Workbench 1.3 Retro (Blue & Orange)",
+        "CDTV Black Edition (Charcoal & Silver)"
+    };
     const char *vkbd_trans_names[4] = { "25% Transparency", "50% (Balanced)", "75% (Subtle)", "100% (Solid Opaque)" };
     const char *vkbd_pos_names[3] = { "Bottom of Screen", "Top of Screen", "Center of Screen" };
     const char *autofire_names[4] = { "Off", "Slow (1)", "Medium (2)", "Turbo (3)" };
@@ -3188,16 +3486,20 @@ void vita_view_controls(VitaInputState *input, int *selected_item)
     char mouse_speed_buf[32];
     snprintf(mouse_speed_buf, sizeof(mouse_speed_buf), "%.2fx Speed (%d%%)", (float)mainMenu_mouseMultiplier / 100.0f, mainMenu_mouseMultiplier);
 
-    char custom_status_buf[64];
-    snprintf(custom_status_buf, sizeof(custom_status_buf), "%s (Profile %d, Controller %d)",
-        mainMenu_customControls ? "Active" : "Disabled", mainMenu_custom_controlSet + 1, mainMenu_custom_currentlyEditingControllerNr + 1);
+    char custom_status_buf[96];
+    char active_remap[128];
+    vita_remap_get_active_name(active_remap, sizeof(active_remap));
+    snprintf(custom_status_buf, sizeof(custom_status_buf), "%s (Profile %d | Remap: %s)",
+        mainMenu_customControls ? "Active" : "Disabled", mainMenu_custom_controlSet + 1, active_remap);
     char remap_game_buf[128];
-    char remap_state_buf[128];
+    char remap_state_buf[160];
+    char remap_browse_buf[160];
     vita_get_game_label(remap_game_buf, sizeof(remap_game_buf));
     if (vita_remap_exists())
-        snprintf(remap_state_buf, sizeof(remap_state_buf), "Salvato per %s", remap_game_buf);
+        snprintf(remap_state_buf, sizeof(remap_state_buf), "Saved for %s", remap_game_buf);
     else
-        snprintf(remap_state_buf, sizeof(remap_state_buf), "Nessun remap per %s", remap_game_buf);
+        snprintf(remap_state_buf, sizeof(remap_state_buf), "No auto remap for %s", remap_game_buf);
+    snprintf(remap_browse_buf, sizeof(remap_browse_buf), "Active: %s (browse conf/ for HDF sub-games)", active_remap);
 
     for (int i = 0; i < visible_items; i++) {
         int item = first_item + i;
@@ -3254,18 +3556,24 @@ void vita_view_controls(VitaInputState *input, int *selected_item)
                 vita_draw_switch_item(card_x, y, card_w, item_h, "WHDLoad Auto-Eject Floppy on Launch", mainMenu_autoEjectFloppy == 1, focused);
                 break;
             case 16:
-                vita_draw_button_item(card_x, y, card_w, item_h, "Save Remap For This Game", remap_state_buf, "SAVE", focused, false);
+                vita_draw_button_item(card_x, y, card_w, item_h, "Save Remap For Active File", remap_state_buf, "SAVE", focused, false);
                 break;
             case 17:
-                vita_draw_button_item(card_x, y, card_w, item_h, "Load Remap For This Game", remap_game_buf, "LOAD", focused, false);
+                vita_draw_button_item(card_x, y, card_w, item_h, "Save Remap Profile As (OSK)...", "Save named remap for HDF compilation games", "SAVE AS", focused, false);
                 break;
             case 18:
-                vita_draw_button_item(card_x, y, card_w, item_h, "Delete Remap For This Game", remap_game_buf, "DEL", focused, false);
+                vita_draw_button_item(card_x, y, card_w, item_h, "Load Remap Profile...", remap_browse_buf, "BROWSE", focused, false);
                 break;
             case 19:
+                vita_draw_button_item(card_x, y, card_w, item_h, "Load Remap For Active File", remap_game_buf, "LOAD", focused, false);
+                break;
+            case 20:
+                vita_draw_button_item(card_x, y, card_w, item_h, "Delete Saved Remap Profile...", "Browse and delete remap .cfg in conf/", "DELETE", focused, false);
+                break;
+            case 21:
                 vita_draw_switch_item(card_x, y, card_w, item_h, "Auto-Load Per-Game Remap", mainMenu_autoLoadRemap == 1, focused);
                 break;
-            case 20: {
+            case 22: {
                 const char *rstick_names[3] = {
                     "Disabled",
                     "Secondary Joystick (Port 0/2)",
@@ -3797,6 +4105,7 @@ void vita_view_system(VitaInputState *input, int *selected_item)
                     vita_reset_config_preserved();
                     vita_library_autoscan_save();
                     vita_ui_mode_save();
+                    vita_crt_curvature_save();
                     int default_kickstart_loaded = vita_set_kickstart(kickstart, 1);
                     bReloadKickstart = 1;
                     UpdateChipsetSettings();
@@ -3839,7 +4148,7 @@ void vita_view_system(VitaInputState *input, int *selected_item)
                 }
                 break;
             case 12:
-                if (vita_show_confirm_box("About", "Open UAE4All2 HD v1.18 and credits?", "Yes", "No")) {
+                if (vita_show_confirm_box("About", "Open UAE4All2 HD v1.19 and credits?", "Yes", "No")) {
                     vita_show_about_box();
                 }
                 break;
@@ -3874,7 +4183,7 @@ void vita_view_system(VitaInputState *input, int *selected_item)
         "Reboot Amiga Emulation",
         "Take Screenshot",
         "FTP File Transfer",
-        "About UAE4All2 HD v1.18",
+        "About UAE4All2 HD v1.19",
         "PS Vita CPU Clock Profile",
         "Check for Updates"
     };

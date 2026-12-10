@@ -1000,6 +1000,14 @@ void vita_ui_mode_load(void)
 {
     conf_flag_load("ux0:/data/uae4all/conf/ui_mode.cfg", &mainMenu_vitaExpertMode);
 }
+void vita_crt_curvature_save(void)
+{
+    conf_flag_save("ux0:/data/uae4all/conf/crt_curvature.cfg", mainMenu_vitaCrtCurvature);
+}
+void vita_crt_curvature_load(void)
+{
+    conf_flag_load("ux0:/data/uae4all/conf/crt_curvature.cfg", &mainMenu_vitaCrtCurvature);
+}
 int vita_library_preload(void)
 {
     if (s_lib_loaded)
@@ -1007,6 +1015,7 @@ int vita_library_preload(void)
 
     vita_library_autoscan_load();
     vita_ui_mode_load();
+    vita_crt_curvature_load();
     s_lib_loaded = 1;
     s_lib_stale = 1;
     lib_build_roots();

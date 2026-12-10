@@ -180,6 +180,8 @@ int  run_overlay_vita(void);
 extern volatile int vita_cover_shot_request;
 void vita_apply_cpu_clock(void);
 void vita_remap_apply_for_active_game(void);
+int  vita_remap_browse_and_load(void);
+void vita_remap_get_active_name(char *out, size_t out_size);
 void vita_record_active_recent(void);
 #endif
 

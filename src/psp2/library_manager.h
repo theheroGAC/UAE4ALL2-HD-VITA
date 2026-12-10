@@ -30,6 +30,8 @@ void vita_library_autoscan_save(void);
 void vita_library_autoscan_load(void);
 void vita_ui_mode_save(void);
 void vita_ui_mode_load(void);
+void vita_crt_curvature_save(void);
+void vita_crt_curvature_load(void);
 int vita_library_preload(void);
 int vita_library_count(void);
 const VitaLibraryEntry *vita_library_entry(int index);

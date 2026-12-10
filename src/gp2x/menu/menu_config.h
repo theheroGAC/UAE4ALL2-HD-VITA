@@ -160,6 +160,7 @@ extern int mainMenu_midiSynth;
 extern int mainMenu_pinballMode;
 extern int mainMenu_vitaCpuProfile;
 extern int mainMenu_vitaExpertMode;
+extern int mainMenu_vitaCrtCurvature;
 extern int mainMenu_autoLoadRemap;
 extern int mainMenu_rightStickAction;
 extern char mainMenu_whdload_game[128];

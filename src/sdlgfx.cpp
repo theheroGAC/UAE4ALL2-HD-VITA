@@ -223,9 +223,15 @@ void flush_block ()
 #if !defined(__PSP2__) //no need to unlock screen on Vita unless we have to
 	SDL_UnlockSurface(prSDLScreen);
 #endif
-#ifdef USE_UAE4ALL_VKBD	//draw vkbd and process user input
-#if defined(__PSP2__) //even on Vita, vkbd blitting requires unlock/lock
-	if (vkbd_mode)
+#ifdef USE_UAE4ALL_VKBD
+#if defined(__PSP2__)
+	static int s_prev_vkbd_mode = 0;
+	if (s_prev_vkbd_mode && !vkbd_mode)
+		vita_filters_reset_clear();
+	s_prev_vkbd_mode = vkbd_mode;
+	bool vkbd_deferred_hd = (vkbd_mode && vita_filters_is_active() &&
+		prSDLScreen != NULL && prSDLScreen->w >= 602 && prSDLScreen->h >= 400);
+	if (vkbd_mode && !vkbd_deferred_hd)
 	{
 		SDL_UnlockSurface(prSDLScreen); 
 		vkbd_key=vkbd_process();
@@ -243,10 +249,19 @@ void flush_block ()
 	{
 		drawfinished=0;
 		if (vita_filters_is_active()) {
+			if (vkbd_deferred_hd)
+				vita_filters_reset_clear();
 			SDL_LockSurface(prSDLScreen);
 			vita_filters_present();
 			SDL_UnlockSurface(prSDLScreen);
 		}
+#ifdef USE_UAE4ALL_VKBD
+		if (vkbd_deferred_hd) {
+			SDL_UnlockSurface(prSDLScreen);
+			vkbd_key = vkbd_process();
+			SDL_LockSurface(prSDLScreen);
+		}
+#endif
 		if (savestate_state == STATE_DOSAVE)
 		{
 			SDL_UnlockSurface(prSDLScreen);
