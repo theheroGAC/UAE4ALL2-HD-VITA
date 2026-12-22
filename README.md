@@ -9,6 +9,17 @@ This package contains the Vita source tree and the final release package:
 ```text
 uae4all2hd.vpk
 ```
+AmigaNexus – Development Update
+
+We are actively working on AmigaNexus, which has now reached version 1.02.
+
+Development is ongoing, with further improvements and new features planned.
+
+Check out the latest release:
+https://github.com/theheroGAC/AmigaNexus/releases/tag/1.02
+
+
+
 
 ## Features in this Vita build
 
