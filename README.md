@@ -15,7 +15,7 @@ uae4all2hd.vpk
 
 AmigaNexus has now reached version **1.02**. Development is ongoing, with further improvements and new features planned.
 
-<a href="https://github.com/theheroGAC/AmigaNexus/releases/tag/1.02">Download AmigaNexus 1.02</a>
+<a href="https://github.com/theheroGAC/AmigaNexus/releases/">Download AmigaNexus </a>
 
 **Stay tuned for more updates!**
 
